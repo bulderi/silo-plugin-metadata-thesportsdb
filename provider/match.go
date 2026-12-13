@@ -119,15 +119,15 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 		return clampScore(0.97 + yearBonus), true
 	}
 
-	qLeft, qRight, qSeq, qHasVS := splitMatchup(qComp)
-	eLeft, eRight, eSeq, eHasVS := splitMatchup(eComp)
+	qMatch, qHasVS := splitMatchup(qComp)
+	eMatch, eHasVS := splitMatchup(eComp)
 
 	// Exact numbered promotion + number match (e.g. "UFC 334" or
 	// "UFC Fight Night 293 Cortes Acosta vs Walker").
 	if qHasPrefix && eHasPrefix && qPrefix.Promotion == ePrefix.Promotion && qPrefix.Number == ePrefix.Number {
 		score := 0.90 + yearBonus
 		if qHasVS && eHasVS {
-			leftOK, rightOK := matchupSidesOverlap(qLeft, qRight, eLeft, eRight)
+			leftOK, rightOK := matchupSidesOverlap(qMatch, eMatch)
 			switch {
 			case leftOK && rightOK:
 				score += 0.08
@@ -152,16 +152,16 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 		if !eHasVS {
 			return 0, false
 		}
-		leftOK, rightOK := matchupSidesOverlap(qLeft, qRight, eLeft, eRight)
+		leftOK, rightOK := matchupSidesOverlap(qMatch, eMatch)
 		if !leftOK || !rightOK {
 			// Both fighters must match — prevents "Jake Paul vs Mike Tyson" from
 			// matching "Jake Paul vs Cedric Doumbe".
 			return 0, false
 		}
 		score := 0.84 + yearBonus
-		if qSeq != "" || eSeq != "" {
+		if qMatch.Sequel != "" || eMatch.Sequel != "" {
 			switch {
-			case qSeq == eSeq:
+			case qMatch.Sequel == eMatch.Sequel:
 				score += 0.06
 			case queryYear > 0 && evYear == queryYear:
 				// Exact year confirms which fight in a series when one side omitted "2".
@@ -211,7 +211,7 @@ func scoreFractionalSubtitleMatch(qComp string, qPrefix numberedPrefix, eComp st
 		return 0, false
 	}
 	yearToken := strconv.Itoa(year)
-	promoWords := strings.Fields(strings.ToLower(strings.TrimSuffix(qPrefix.Prefix, " "+qPrefix.Number)))
+	promoWords := strings.Fields(strings.ToLower(qPrefix.Display))
 
 	cleanSub := stripTokens(sub, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
 	cleanCand := stripTokens(eComp, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
@@ -243,16 +243,16 @@ func stripTokens(s string, drop ...string) string {
 	return strings.Join(out, " ")
 }
 
-// matchupSidesOverlap checks whether both sides of query ("A vs B") match the
-// two sides of event ("X vs Y") in either order (A~X && B~Y, or A~Y && B~X).
-func matchupSidesOverlap(qLeft, qRight, eLeft, eRight string) (bool, bool) {
-	directL := fighterMatches(qLeft, eLeft)
-	directR := fighterMatches(qRight, eRight)
+// matchupSidesOverlap checks whether both sides of q match the two sides of e
+// in either order (A~X && B~Y, or A~Y && B~X).
+func matchupSidesOverlap(q, e matchup) (bool, bool) {
+	directL := fighterMatches(q.Left, e.Left)
+	directR := fighterMatches(q.Right, e.Right)
 	if directL && directR {
 		return true, true
 	}
-	swappedL := fighterMatches(qLeft, eRight)
-	swappedR := fighterMatches(qRight, eLeft)
+	swappedL := fighterMatches(q.Left, e.Right)
+	swappedR := fighterMatches(q.Right, e.Left)
 	if swappedL && swappedR {
 		return true, true
 	}
@@ -269,13 +269,22 @@ func fighterMatches(a, b string) bool {
 	for _, tok := range tb {
 		setB[tok] = struct{}{}
 	}
-	// Require surname (last significant token) match OR all tokens of the shorter
-	// name to appear in the longer name (handles "Cortes Acosta" vs "Waldo Cortes Acosta"
-	// and "Canelo Alvarez" vs "Saul Canelo Alvarez").
+	// Surname-only query or candidate (e.g. "Fury" vs "Tyson Fury").
 	lastA := ta[len(ta)-1]
 	lastB := tb[len(tb)-1]
+	if len(ta) == 1 || len(tb) == 1 {
+		return lastA == lastB
+	}
+	// When both sides include given + family names, require surname agreement
+	// plus at least one other overlapping token so siblings (e.g. "Tyson Fury"
+	// vs "Tommy Fury", "Jake Paul" vs "Logan Paul") do not collide.
 	if lastA == lastB {
-		return true
+		for _, tok := range ta[:len(ta)-1] {
+			if _, ok := setB[tok]; ok {
+				return true
+			}
+		}
+		return false
 	}
 	matched := 0
 	for _, tok := range ta {
@@ -283,8 +292,7 @@ func fighterMatches(a, b string) bool {
 			matched++
 		}
 	}
-	minLen := min(len(ta), len(tb))
-	return matched > 0 && matched == minLen
+	return matched > 0 && matched == min(len(ta), len(tb))
 }
 
 func significantTokens(s string) []string {

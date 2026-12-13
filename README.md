@@ -7,10 +7,10 @@ Works out of the box with **no API key required** using TheSportsDB's free publi
 ## What it adds
 
 - **Standalone sporting events as Movies.** Matches individual events via `Search` (`title` + `year`) when acting as a primary provider, or matches already-identified TMDB/IMDb sports movies from their folder and file names when placed below TMDB in a dedicated sports movie library.
-- **High-resolution event artwork.** Supplies event posters (`strPoster`, with `strSquare` fallback), fanart backdrops (`strFanart`, with an optional 16:9 `strThumb` fallback), transparent league/promotion badges (`strLeagueBadge`) as movie logos, banners (`strBanner`), thumbnails (`strThumb`), and square event art (`strSquare`) through both `GetMetadata` and Silo's `GetImages` artwork picker.
+- **Event artwork.** Supplies event posters (`strPoster`, with `strSquare` fallback), fanart backdrops (`strFanart`, with an optional 16:9 `strThumb` fallback), transparent league/promotion badges (`strLeagueBadge`) as movie logos, banners (`strBanner`), thumbnails (`strThumb`), and square event art (`strSquare`) through both `GetMetadata` and Silo's `GetImages` artwork picker.
 - **Spoiler-free descriptions by default.** Maps `strDescriptionEN` to `Overview` and keeps match outcomes (`strResult`) disabled unless explicitly turned on in plugin settings.
 - **Event context and videos.** Populates release dates, promotion studios (`strLeague`), sport genres, venue/city/country taglines, searchable keywords, and official YouTube links (`strVideo`).
-- **Smart title normalization.** Handles colons, periods, hyphens, diacritics, Roman rematch numerals (`II` → `2`), reversed fighter billing (`B vs A`), and scene filenames while skipping auxiliary files (prelims, weigh-ins, countdowns, press conferences) during filename-based matching.
+- **Event title normalization.** Handles colons, periods, hyphens, diacritics, Roman rematch numerals (`II` → `2`), fractional specials (`UFC 7.5`), reversed fighter billing (`B vs A`), and scene filenames while skipping auxiliary files (prelims, weigh-ins, countdowns, press conferences) during filename-based matching.
 - **Optional Series mode.** Maps sports leagues to TV series, year seasons to seasons, and events to chronologically ordered episodes with `episode_labels: "air_date"`.
 - **Opt-in per library.** Installed disabled by default (`default_enabled: false`) so it never queries general Movie or TV libraries.
 

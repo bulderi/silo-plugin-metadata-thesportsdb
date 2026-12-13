@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -432,6 +433,11 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 		t.Fatalf("GetEpisodes() = (%+v, %v)", episodes, err)
 	}
 
+	epMeta, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "100300", ItemType: "episode"})
+	if err != nil || epMeta == nil || epMeta.ItemType != "episode" || epMeta.ProviderID != "100300" {
+		t.Fatalf("GetMetadata(episode) = (%+v, %v), want episode 100300", epMeta, err)
+	}
+
 	imgs, err := client.GetImages(ctx, ImageRequest{ProviderID: "4443", ItemType: "series"})
 	if err != nil || len(imgs) != 6 {
 		t.Fatalf("GetImages(series) = (%d, %v), want 6", len(imgs), err)
@@ -448,11 +454,43 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 	if sMeta, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "4443", ItemType: "series"}); err != nil || sMeta != nil {
 		t.Fatalf("disabled series GetMetadata = (%+v, %v)", sMeta, err)
 	}
+	if epMetaOff, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "100300", ItemType: "episode"}); err != nil || epMetaOff != nil {
+		t.Fatalf("disabled series GetMetadata(episode) = (%+v, %v)", epMetaOff, err)
+	}
 	if epImgs, err := client.GetImages(ctx, ImageRequest{ProviderID: "100300", ItemType: "episode"}); err != nil || len(epImgs) != 0 {
 		t.Fatalf("disabled series GetImages(episode) = (%+v, %v)", epImgs, err)
 	}
 	if fake.hits.Load() != hitsBefore {
 		t.Fatalf("disabled series mode made HTTP calls")
+	}
+}
+
+func TestSeriesGetMetadataPropagatesSeasonsError(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/lookupleague.php") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"leagues":[{"idLeague":"4443","strLeague":"UFC","strSport":"Fighting"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+	client := NewClient(WithAPIClient(api), WithConfig(DefaultConfig()))
+
+	_, err := client.GetMetadata(context.Background(), MetadataRequest{
+		ProviderID: "4443",
+		ItemType:   "series",
+	})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("GetMetadata(series) err = %v, want ErrUnavailable from LeagueSeasons", err)
 	}
 }
 

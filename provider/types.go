@@ -76,7 +76,6 @@ type SearchRequest struct {
 	ItemType    string
 	Year        int
 	ProviderIDs map[string]string
-	Language    string
 }
 
 // SearchResult represents one ranked candidate returned to Silo.
@@ -98,7 +97,6 @@ type MetadataRequest struct {
 	ProviderID  string
 	ProviderIDs map[string]string
 	ItemType    string
-	Language    string
 	FilePath    string
 }
 
@@ -108,14 +106,12 @@ type ImageRequest struct {
 	ProviderIDs  map[string]string
 	ItemType     string
 	SeasonNumber *int
-	Language     string
 }
 
 // SeasonsRequest carries parameters for GetSeasons.
 type SeasonsRequest struct {
 	SeriesProviderID string
 	ProviderIDs      map[string]string
-	Language         string
 }
 
 // EpisodesRequest carries parameters for GetEpisodes.
@@ -123,7 +119,6 @@ type EpisodesRequest struct {
 	SeriesProviderID string
 	ProviderIDs      map[string]string
 	SeasonNumber     int
-	Language         string
 }
 
 // TitleAlias is an alternate title reported to Silo.
@@ -146,13 +141,10 @@ type Video struct {
 
 // Image is an artwork record returned by GetImages.
 type Image struct {
-	Kind         string
-	URL          string
-	Language     string
-	Width        int
-	Height       int
-	Rating       float64
-	SeasonNumber *int
+	Kind     string
+	URL      string
+	Language string
+	Rating   float64
 }
 
 // Result holds normalized metadata returned by GetMetadata.
@@ -189,7 +181,6 @@ type SeasonResult struct {
 	SeasonNumber int
 	Title        string
 	AirDate      string
-	PosterURL    string
 }
 
 // EpisodeResult holds one event episode returned by GetEpisodes.

@@ -265,8 +265,8 @@ func TestAPIClientSingleFlightCoalescesConcurrentSeasonRequests(t *testing.T) {
 		t.Fatalf("upstream hits = %d, want 1", got)
 	}
 	// Event returned by EventsSeason should also warm the eventsByID cache.
-	if ev, ok := api.CachedEvent("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
-		t.Fatalf("CachedEvent(200101) = (%+v, %v), want cached event", ev, ok)
+	if ev, ok := api.cachedEvent("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
+		t.Fatalf("cachedEvent(200101) = (%+v, %v), want cached event", ev, ok)
 	}
 }
 
@@ -456,5 +456,117 @@ func TestAPIClientSingleFlightWaiterRespectsContextCancel(t *testing.T) {
 	close(gate)
 	if leaderErr := <-leaderDone; leaderErr != nil {
 		t.Fatalf("leader failed after waiter canceled: %v", leaderErr)
+	}
+}
+
+func TestAPIClientRefusesCrossHostRedirect(t *testing.T) {
+	t.Parallel()
+
+	const secretKey = "redirect-secret-key-42"
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(targetSrv.Close)
+
+	srcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetSrv.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(srcSrv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srcSrv.URL),
+		WithHTTPClient(srcSrv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+	api.SetAPIKey(secretKey)
+
+	_, err := api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("cross-host redirect err = %v, want ErrUnavailable", err)
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("cross-host redirect error leaked API key: %q", err.Error())
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("cross-host redirect target received %d requests, want 0", targetHits.Load())
+	}
+}
+
+func TestAPIClientDescriptionWithInvalidKeyPhraseSucceeds(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta","strDescriptionEN":"Commentary mentioning invalid key and invalid api key phrases."}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+
+	ev, err := api.LookupEvent(context.Background(), "100300")
+	if err != nil {
+		t.Fatalf("LookupEvent() unexpected err = %v", err)
+	}
+	if ev == nil || !strings.Contains(ev.StrDescriptionEN, "invalid api key") {
+		t.Fatalf("LookupEvent() = %+v, want decoded event", ev)
+	}
+}
+
+func TestAPIClientInlineWaitRetriesAndSucceeds(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+		withMinPause(10*time.Millisecond),
+		WithMaxInlineWait(time.Second),
+	)
+
+	ev, err := api.LookupEvent(context.Background(), "100300")
+	if err != nil {
+		t.Fatalf("LookupEvent() err = %v, want inline retry success", err)
+	}
+	if ev == nil || ev.IDEvent != "100300" {
+		t.Fatalf("LookupEvent() = %+v, want event 100300", ev)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("hits = %d, want 2", got)
+	}
+}
+
+func TestAPIClientKeyPacing(t *testing.T) {
+	t.Parallel()
+
+	api := NewAPIClient()
+	if got := api.limiter.Limit(); got != rate.Every(freeKeyInterval) || api.limiter.Burst() != freeKeyBurst {
+		t.Fatalf("default limiter = (%v, %d), want (%v, %d)", got, api.limiter.Burst(), rate.Every(freeKeyInterval), freeKeyBurst)
+	}
+
+	api.SetAPIKey("custom-patreon-key")
+	if got := api.limiter.Limit(); got != rate.Every(customKeyInterval) || api.limiter.Burst() != customKeyBurst {
+		t.Fatalf("custom key limiter = (%v, %d), want (%v, %d)", got, api.limiter.Burst(), rate.Every(customKeyInterval), customKeyBurst)
+	}
+
+	api.SetAPIKey("")
+	if got := api.limiter.Limit(); got != rate.Every(freeKeyInterval) || api.limiter.Burst() != freeKeyBurst {
+		t.Fatalf("restored free key limiter = (%v, %d), want (%v, %d)", got, api.limiter.Burst(), rate.Every(freeKeyInterval), freeKeyBurst)
 	}
 }

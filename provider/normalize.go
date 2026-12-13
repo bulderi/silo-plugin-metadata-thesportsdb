@@ -17,6 +17,7 @@ const (
 )
 
 type numberedPrefix struct {
+	Display   string
 	Prefix    string
 	Promotion string
 	Number    string
@@ -24,6 +25,12 @@ type numberedPrefix struct {
 
 func (n numberedPrefix) isFractional() bool {
 	return strings.Contains(n.Number, ".")
+}
+
+type matchup struct {
+	Left   string
+	Right  string
+	Sequel string
 }
 
 type eventSearchQuery struct {
@@ -116,21 +123,25 @@ var (
 		"root":          {},
 	}
 
-	romanToArabic = map[string]string{
+	romanSequel = map[string]string{
 		"ii":  "2",
 		"iii": "3",
 		"iv":  "4",
 		"v":   "5",
 		"vi":  "6",
 		"vii": "7",
-		"2":   "2",
-		"3":   "3",
-		"4":   "4",
-		"5":   "5",
-		"6":   "6",
-		"7":   "7",
 	}
 )
+
+func sequelToken(tok string) (string, bool) {
+	if arabic, ok := romanSequel[tok]; ok {
+		return arabic, true
+	}
+	if len(tok) == 1 && tok[0] >= '2' && tok[0] <= '7' {
+		return tok, true
+	}
+	return "", false
+}
 
 // foldDiacritics strips accents and folds common European letters to ASCII
 // equivalents so fighter names like "Procházka" or "Álvarez" match cleanly.
@@ -225,7 +236,7 @@ func normalizeComparable(s string) string {
 	cleaned = strings.ReplaceAll(cleaned, "'", "")
 	fields := strings.Fields(strings.ToLower(cleaned))
 	if len(fields) >= 2 {
-		if arabic, ok := romanToArabic[fields[len(fields)-1]]; ok {
+		if arabic, ok := sequelToken(fields[len(fields)-1]); ok {
 			fields[len(fields)-1] = arabic
 		}
 	}
@@ -239,14 +250,11 @@ func replaceTrailingRoman(s string) string {
 	if len(fields) < 2 {
 		return s
 	}
-	last := strings.ToLower(fields[len(fields)-1])
-	switch last {
-	case "ii", "iii", "iv", "v", "vi", "vii":
-		fields[len(fields)-1] = romanToArabic[last]
+	if arabic, ok := romanSequel[strings.ToLower(fields[len(fields)-1])]; ok {
+		fields[len(fields)-1] = arabic
 		return strings.Join(fields, " ")
-	default:
-		return s
 	}
+	return s
 }
 
 // extractNumberedPrefix detects numbered fight/event identifiers like "UFC 334",
@@ -256,6 +264,7 @@ func extractNumberedPrefix(title string) (numberedPrefix, bool) {
 	for _, p := range numberedPromotionPatterns {
 		if m := p.re.FindStringSubmatch(cleaned); len(m) == 2 {
 			return numberedPrefix{
+				Display:   p.display,
 				Prefix:    p.display + " " + m[1],
 				Promotion: p.promo,
 				Number:    m[1],
@@ -297,13 +306,11 @@ func cleanFractionalSubtitleQuery(sub string) string {
 // splitMatchup extracts the two sides and optional sequel digit ("2", "3") from
 // a title containing "vs", such as "Tyson Fury vs Oleksandr Usyk 2" or
 // "UFC 334 Gane vs Hokit".
-func splitMatchup(title string) (left, right, sequel string, ok bool) {
+func splitMatchup(title string) (matchup, bool) {
 	comp := normalizeComparable(title)
 	if np, hasPrefix := extractNumberedPrefix(comp); hasPrefix {
-		// Strip leading promotion prefix so left side only holds the first fighter.
-		prefixComp := strings.ToLower(np.Prefix)
-		if strings.HasPrefix(comp, prefixComp+" ") {
-			comp = strings.TrimSpace(strings.TrimPrefix(comp, prefixComp))
+		if stripped := stripNumberedPrefix(comp, np); stripped != "" {
+			comp = stripped
 		}
 	}
 	// Strip unnumbered UFC subtitle prefixes before splitting.
@@ -316,22 +323,23 @@ func splitMatchup(title string) (left, right, sequel string, ok bool) {
 
 	parts := strings.Split(comp, " vs ")
 	if len(parts) != 2 {
-		return "", "", "", false
+		return matchup{}, false
 	}
-	left = strings.TrimSpace(parts[0])
-	right = strings.TrimSpace(parts[1])
+	left := strings.TrimSpace(parts[0])
+	right := strings.TrimSpace(parts[1])
 	if left == "" || right == "" {
-		return "", "", "", false
+		return matchup{}, false
 	}
 
+	var sequel string
 	rightFields := strings.Fields(right)
 	if len(rightFields) >= 2 {
-		if arabic, isSeq := romanToArabic[rightFields[len(rightFields)-1]]; isSeq {
+		if arabic, isSeq := sequelToken(rightFields[len(rightFields)-1]); isSeq {
 			sequel = arabic
 			right = strings.Join(rightFields[:len(rightFields)-1], " ")
 		}
 	}
-	return left, right, sequel, true
+	return matchup{Left: left, Right: right, Sequel: sequel}, true
 }
 
 // inferKnownLeagueID returns a verified TheSportsDB league ID when the title
@@ -347,8 +355,8 @@ func inferKnownLeagueID(title string) string {
 	// Unprefixed "First Last vs First Last" without an MMA promotion prefix is
 	// overwhelmingly a boxing headliner.
 	if _, hasPrefix := extractNumberedPrefix(comp); !hasPrefix {
-		if left, right, _, ok := splitMatchup(comp); ok {
-			if len(strings.Fields(left)) >= 2 && len(strings.Fields(right)) >= 2 {
+		if m, ok := splitMatchup(comp); ok {
+			if len(strings.Fields(m.Left)) >= 2 && len(strings.Fields(m.Right)) >= 2 {
 				return leagueIDBoxing
 			}
 		}
@@ -402,12 +410,14 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 			}
 		}
 		// Numbered promotion events (UFC 334, UFC Fight Night 293, etc.) resolve
-		// in a single call by prefix even when fighter punctuation differs.
+		// in one call by prefix; try unseasoned prefix second so ±1 year dates work.
 		if season != "" {
 			add(np.Prefix, season)
-			add(foldedArabic, season)
 		}
 		add(np.Prefix, "")
+		if season != "" {
+			add(foldedArabic, season)
+		}
 		add(foldedArabic, "")
 		return out
 	}
@@ -416,29 +426,31 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 	if season != "" {
 		add(foldedArabic, season)
 	}
-	if left, right, sequel, ok := splitMatchup(foldedArabic); ok {
-		baseMatchup := left + " vs " + right
+
+	m, hasVS := splitMatchup(foldedArabic)
+	if hasVS {
+		baseMatchup := m.Left + " vs " + m.Right
 		// If the query had a rematch number ("II"/"2") and a year, also try
 		// without the trailing digit in case TheSportsDB omitted it.
-		if sequel != "" && season != "" {
+		if m.Sequel != "" && season != "" {
 			add(baseMatchup, season)
 		}
 		// If the title had an unnumbered promotion prefix ("UFC Fight Night: A vs B"),
 		// also try the bare matchup ("A vs B") since TheSportsDB inserts the card number.
-		if !strings.EqualFold(baseMatchup, foldedArabic) && !strings.EqualFold(baseMatchup+" "+sequel, foldedArabic) {
-			withSeq := baseMatchup
-			if sequel != "" {
-				withSeq += " " + sequel
-			}
+		withSeq := baseMatchup
+		if m.Sequel != "" {
+			withSeq += " " + m.Sequel
+		}
+		if !strings.EqualFold(withSeq, foldedArabic) {
 			if season != "" {
 				add(withSeq, season)
 			}
 			add(withSeq, "")
 		}
 		// Reversed billing ("B vs A") catches events listed under the other fighter.
-		rev := right + " vs " + left
-		if sequel != "" {
-			rev += " " + sequel
+		rev := m.Right + " vs " + m.Left
+		if m.Sequel != "" {
+			rev += " " + m.Sequel
 		}
 		if season != "" {
 			add(rev, season)
@@ -456,13 +468,13 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 	}
 
 	// Surname-only fallback ("Fury vs Usyk") when both sides have first+last names.
-	if left, right, sequel, ok := splitMatchup(foldedArabic); ok {
-		lf := strings.Fields(left)
-		rf := strings.Fields(right)
+	if hasVS {
+		lf := strings.Fields(m.Left)
+		rf := strings.Fields(m.Right)
 		if len(lf) >= 2 && len(rf) >= 2 {
 			short := lf[len(lf)-1] + " vs " + rf[len(rf)-1]
-			if sequel != "" {
-				short += " " + sequel
+			if m.Sequel != "" {
+				short += " " + m.Sequel
 			}
 			if season != "" {
 				add(short, season)
@@ -510,9 +522,8 @@ func parseEventFromFilePath(filePath string) (title string, year int, ok bool) {
 		return fileTitle, firstNonZeroYear(fileYear, dirYear), true
 	case dirUsable && fileUsable:
 		// Prefer the parent directory when it carries an explicit (YYYY) or is
-		// cleanly space-separated (typical Radarr/Silo layout), otherwise choose
-		// whichever carries more identifying information.
-		if dirYear > 0 || !strings.Contains(dir, ".") {
+		// cleanly space-separated rather than a dot-separated scene name.
+		if dirYear > 0 || !looksLikeSceneName(dir) {
 			return dirTitle, firstNonZeroYear(dirYear, fileYear), true
 		}
 		return fileTitle, firstNonZeroYear(fileYear, dirYear), true
@@ -563,6 +574,10 @@ func parsePathSegment(segment string) (string, int) {
 
 	cleaned := cleanSearchText(s)
 	return cleaned, year
+}
+
+func looksLikeSceneName(segment string) bool {
+	return !strings.Contains(segment, " ") && strings.Contains(segment, ".")
 }
 
 func isGenericFilename(title string) bool {

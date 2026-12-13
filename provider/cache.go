@@ -143,3 +143,48 @@ func (g *singleFlight[V]) Do(ctx context.Context, key string, fn func() (V, erro
 	call.val, call.err = fn()
 	return call.val, call.err
 }
+
+// cachedFlight pairs a bounded TTL cache with single-flight coalescing so
+// concurrent callers for the same key share one upstream lookup.
+type cachedFlight[V any] struct {
+	cache  *ttlCache[string, V]
+	flight singleFlight[V]
+}
+
+func newCachedFlight[V any](maxSize int, now func() time.Time) *cachedFlight[V] {
+	return &cachedFlight[V]{
+		cache: newTTLCache[string, V](maxSize, now),
+	}
+}
+
+func (cf *cachedFlight[V]) Get(key string) (V, bool) {
+	return cf.cache.Get(key)
+}
+
+func (cf *cachedFlight[V]) Set(key string, value V, ttl time.Duration) {
+	cf.cache.Set(key, value, ttl)
+}
+
+func (cf *cachedFlight[V]) Clear() {
+	cf.cache.Clear()
+}
+
+// Load returns the cached value for key if present, otherwise runs fetch once
+// across concurrent callers and caches non-error results for ttl.
+func (cf *cachedFlight[V]) Load(ctx context.Context, key string, ttl time.Duration, fetch func() (V, error)) (V, error) {
+	if cached, ok := cf.cache.Get(key); ok {
+		return cached, nil
+	}
+	return cf.flight.Do(ctx, key, func() (V, error) {
+		if cached, ok := cf.cache.Get(key); ok {
+			return cached, nil
+		}
+		val, err := fetch()
+		if err != nil {
+			var zero V
+			return zero, err
+		}
+		cf.cache.Set(key, val, ttl)
+		return val, nil
+	})
+}

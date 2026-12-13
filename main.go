@@ -43,7 +43,6 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 		ItemType:    req.GetItemType(),
 		Year:        int(req.GetYear()),
 		ProviderIDs: stringMapFromStruct(req.GetProviderIds()),
-		Language:    req.GetLanguage(),
 	})
 	if err != nil {
 		return nil, lookupStatus(err)
@@ -79,7 +78,6 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 		ProviderID:  req.GetProviderId(),
 		ProviderIDs: stringMapFromStruct(req.GetProviderIds()),
 		ItemType:    req.GetItemType(),
-		Language:    req.GetLanguage(),
 		FilePath:    req.GetFilePath(),
 	})
 	if err != nil {
@@ -107,7 +105,6 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 		ProviderIDs:  stringMapFromStruct(req.GetProviderIds()),
 		ItemType:     req.GetItemType(),
 		SeasonNumber: season,
-		Language:     req.GetLanguage(),
 	})
 	if err != nil {
 		return nil, lookupStatus(err)
@@ -122,12 +119,6 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 			Kind:     img.Kind,
 			Url:      img.URL,
 			Language: img.Language,
-			Width:    int32(img.Width),
-			Height:   int32(img.Height),
-		}
-		if img.SeasonNumber != nil {
-			n := int32(*img.SeasonNumber)
-			rec.SeasonNumber = &n
 		}
 		if img.Rating > 0 {
 			md, err := structpb.NewStruct(map[string]any{"rating": img.Rating})
@@ -145,7 +136,6 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	seasons, err := s.client.GetSeasons(ctx, provider.SeasonsRequest{
 		SeriesProviderID: req.GetSeriesProviderId(),
 		ProviderIDs:      stringMapFromStruct(req.GetProviderIds()),
-		Language:         req.GetLanguage(),
 	})
 	if err != nil {
 		return nil, lookupStatus(err)
@@ -166,7 +156,6 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 			SeasonNumber: int32(season.SeasonNumber),
 			Title:        season.Title,
 			AirDate:      season.AirDate,
-			PosterPath:   season.PosterURL,
 		})
 	}
 	return &pluginv1.GetSeasonsResponse{Seasons: records}, nil
@@ -177,7 +166,6 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		SeriesProviderID: req.GetSeriesProviderId(),
 		ProviderIDs:      stringMapFromStruct(req.GetProviderIds()),
 		SeasonNumber:     int(req.GetSeasonNumber()),
-		Language:         req.GetLanguage(),
 	})
 	if err != nil {
 		return nil, lookupStatus(err)

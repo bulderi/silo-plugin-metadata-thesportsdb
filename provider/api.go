@@ -55,26 +55,22 @@ type APIClient struct {
 	baseURL       string
 	httpClient    *http.Client
 	now           func() time.Time
+	minPause      time.Duration
 	maxInlineWait time.Duration
 
-	mu              sync.Mutex
-	userAgent       string
-	apiKey          string
-	limiter         *rate.Limiter
-	customLimiter   bool
-	pauseUntil      time.Time
-	eventsByID      *ttlCache[string, *Event]
-	searchByKey     *ttlCache[string, []Event]
-	seasonEvents    *ttlCache[string, []Event]
-	leaguesByID     *ttlCache[string, *League]
-	leagueSeasons   *ttlCache[string, []SeasonEntry]
-	allLeagues      *ttlCache[string, []LeagueSummary]
-	eventFlight     singleFlight[*Event]
-	searchFlight    singleFlight[[]Event]
-	seasonFlight    singleFlight[[]Event]
-	leagueFlight    singleFlight[*League]
-	seasonsFlight   singleFlight[[]SeasonEntry]
-	allLeagueFlight singleFlight[[]LeagueSummary]
+	mu            sync.Mutex
+	userAgent     string
+	apiKey        string
+	limiter       *rate.Limiter
+	customLimiter bool
+	pauseUntil    time.Time
+
+	eventsByID    *cachedFlight[*Event]
+	searchByKey   *cachedFlight[[]Event]
+	seasonEvents  *cachedFlight[[]Event]
+	leaguesByID   *cachedFlight[*League]
+	leagueSeasons *cachedFlight[[]SeasonEntry]
+	allLeagues    *cachedFlight[[]LeagueSummary]
 }
 
 // APIOption customizes an APIClient (mainly for testing).
@@ -93,7 +89,8 @@ func WithBaseURL(baseURL string) APIOption {
 func WithHTTPClient(hc *http.Client) APIOption {
 	return func(c *APIClient) {
 		if hc != nil {
-			c.httpClient = hc
+			cp := *hc
+			c.httpClient = &cp
 		}
 	}
 }
@@ -127,6 +124,15 @@ func WithMaxInlineWait(d time.Duration) APIOption {
 	}
 }
 
+// withMinPause lets tests exercise short inline retries deterministically.
+func withMinPause(d time.Duration) APIOption {
+	return func(c *APIClient) {
+		if d > 0 {
+			c.minPause = d
+		}
+	}
+}
+
 // NewAPIClient creates a TheSportsDB API v1 client configured for the free key by default.
 func NewAPIClient(opts ...APIOption) *APIClient {
 	c := &APIClient{
@@ -134,6 +140,7 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 		userAgent:     "silo-plugin-metadata-thesportsdb",
 		httpClient:    &http.Client{Timeout: defaultHTTPTimeout},
 		now:           time.Now,
+		minPause:      minRateLimitPause,
 		maxInlineWait: defaultMaxInlineWait,
 		apiKey:        FreeAPIKey,
 		limiter:       rate.NewLimiter(rate.Every(freeKeyInterval), freeKeyBurst),
@@ -143,13 +150,38 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 			opt(c)
 		}
 	}
-	c.eventsByID = newTTLCache[string, *Event](eventCacheMaxSize, c.now)
-	c.searchByKey = newTTLCache[string, []Event](searchCacheMaxSize, c.now)
-	c.seasonEvents = newTTLCache[string, []Event](seasonCacheMaxSize, c.now)
-	c.leaguesByID = newTTLCache[string, *League](leagueCacheMaxSize, c.now)
-	c.leagueSeasons = newTTLCache[string, []SeasonEntry](seasonsCacheMaxSize, c.now)
-	c.allLeagues = newTTLCache[string, []LeagueSummary](4, c.now)
+	c.installRedirectGuard()
+	c.eventsByID = newCachedFlight[*Event](eventCacheMaxSize, c.now)
+	c.searchByKey = newCachedFlight[[]Event](searchCacheMaxSize, c.now)
+	c.seasonEvents = newCachedFlight[[]Event](seasonCacheMaxSize, c.now)
+	c.leaguesByID = newCachedFlight[*League](leagueCacheMaxSize, c.now)
+	c.leagueSeasons = newCachedFlight[[]SeasonEntry](seasonsCacheMaxSize, c.now)
+	c.allLeagues = newCachedFlight[[]LeagueSummary](4, c.now)
 	return c
+}
+
+// installRedirectGuard prevents Go's http.Client from following 3xx redirects
+// off the configured API host, ensuring the API key path can never be sent to
+// an untrusted third-party host.
+func (c *APIClient) installRedirectGuard() {
+	if c.httpClient.CheckRedirect != nil {
+		return
+	}
+	base, err := url.Parse(c.baseURL)
+	if err != nil || base.Host == "" {
+		return
+	}
+	allowedHost := strings.ToLower(base.Host)
+	allowedScheme := strings.ToLower(base.Scheme)
+	c.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("stopped after 5 redirects")
+		}
+		if strings.ToLower(req.URL.Host) != allowedHost || strings.ToLower(req.URL.Scheme) != allowedScheme {
+			return errors.New("refusing cross-host redirect")
+		}
+		return nil
+	}
 }
 
 // SetAPIKey updates the active API key, adjusting the rate limiter and clearing
@@ -193,8 +225,7 @@ func (c *APIClient) SetUserAgent(ua string) {
 	c.mu.Unlock()
 }
 
-// CachedEvent returns an event from the in-memory cache without making any HTTP call.
-func (c *APIClient) CachedEvent(eventID string) (*Event, bool) {
+func (c *APIClient) cachedEvent(eventID string) (*Event, bool) {
 	return c.eventsByID.Get(eventID)
 }
 
@@ -206,14 +237,7 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 		return nil, nil
 	}
 	cacheKey := strings.ToLower(q) + "|" + s
-	if cached, ok := c.searchByKey.Get(cacheKey); ok {
-		return cloneEvents(cached), nil
-	}
-
-	events, err := c.searchFlight.Do(ctx, cacheKey, func() ([]Event, error) {
-		if cached, ok := c.searchByKey.Get(cacheKey); ok {
-			return cached, nil
-		}
+	events, err := c.searchByKey.Load(ctx, cacheKey, searchCacheTTL, func() ([]Event, error) {
 		params := url.Values{}
 		params.Set("e", q)
 		if s != "" {
@@ -228,7 +252,6 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 			return nil, err
 		}
 		c.cacheEvents(parsed)
-		c.searchByKey.Set(cacheKey, parsed, searchCacheTTL)
 		return parsed, nil
 	})
 	if err != nil {
@@ -243,14 +266,7 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	if cached, ok := c.eventsByID.Get(id); ok {
-		return cloneEvent(cached), nil
-	}
-
-	ev, err := c.eventFlight.Do(ctx, id, func() (*Event, error) {
-		if cached, ok := c.eventsByID.Get(id); ok {
-			return cached, nil
-		}
+	ev, err := c.eventsByID.Load(ctx, id, eventCacheTTL, func() (*Event, error) {
 		params := url.Values{}
 		params.Set("id", id)
 		body, err := c.doGet(ctx, "lookupevent.php", params)
@@ -262,7 +278,6 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 			return nil, err
 		}
 		if len(events) == 0 {
-			c.eventsByID.Set(id, nil, searchCacheTTL)
 			return nil, nil
 		}
 		c.cacheEvents(events)
@@ -271,7 +286,7 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 	if err != nil {
 		return nil, err
 	}
-	return cloneEvent(ev), nil
+	return clonePtr(ev), nil
 }
 
 // EventsSeason queries eventsseason.php?id=<leagueID>&s=<season>.
@@ -282,14 +297,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 		return nil, nil
 	}
 	cacheKey := id + ":" + s
-	if cached, ok := c.seasonEvents.Get(cacheKey); ok {
-		return cloneEvents(cached), nil
-	}
-
-	events, err := c.seasonFlight.Do(ctx, cacheKey, func() ([]Event, error) {
-		if cached, ok := c.seasonEvents.Get(cacheKey); ok {
-			return cached, nil
-		}
+	events, err := c.seasonEvents.Load(ctx, cacheKey, seasonCacheTTL, func() ([]Event, error) {
 		params := url.Values{}
 		params.Set("id", id)
 		params.Set("s", s)
@@ -302,7 +310,6 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 			return nil, err
 		}
 		c.cacheEvents(parsed)
-		c.seasonEvents.Set(cacheKey, parsed, seasonCacheTTL)
 		return parsed, nil
 	})
 	if err != nil {
@@ -317,14 +324,7 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	if cached, ok := c.leaguesByID.Get(id); ok {
-		return cloneLeague(cached), nil
-	}
-
-	league, err := c.leagueFlight.Do(ctx, id, func() (*League, error) {
-		if cached, ok := c.leaguesByID.Get(id); ok {
-			return cached, nil
-		}
+	league, err := c.leaguesByID.Load(ctx, id, leagueCacheTTL, func() (*League, error) {
 		params := url.Values{}
 		params.Set("id", id)
 		body, err := c.doGet(ctx, "lookupleague.php", params)
@@ -336,17 +336,15 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 			return nil, err
 		}
 		if len(leagues) == 0 {
-			c.leaguesByID.Set(id, nil, searchCacheTTL)
 			return nil, nil
 		}
 		found := leagues[0]
-		c.leaguesByID.Set(id, &found, leagueCacheTTL)
 		return &found, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return cloneLeague(league), nil
+	return clonePtr(league), nil
 }
 
 // LeagueSeasons queries search_all_seasons.php?id=<leagueID>.
@@ -355,26 +353,14 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	if cached, ok := c.leagueSeasons.Get(id); ok {
-		return append([]SeasonEntry(nil), cached...), nil
-	}
-
-	seasons, err := c.seasonsFlight.Do(ctx, id, func() ([]SeasonEntry, error) {
-		if cached, ok := c.leagueSeasons.Get(id); ok {
-			return cached, nil
-		}
+	seasons, err := c.leagueSeasons.Load(ctx, id, leagueCacheTTL, func() ([]SeasonEntry, error) {
 		params := url.Values{}
 		params.Set("id", id)
 		body, err := c.doGet(ctx, "search_all_seasons.php", params)
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeList[SeasonEntry](body, "seasons")
-		if err != nil {
-			return nil, err
-		}
-		c.leagueSeasons.Set(id, parsed, leagueCacheTTL)
-		return parsed, nil
+		return decodeList[SeasonEntry](body, "seasons")
 	})
 	if err != nil {
 		return nil, err
@@ -384,25 +370,12 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 
 // AllLeagues queries all_leagues.php and caches the result for 24 hours.
 func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
-	const key = "all"
-	if cached, ok := c.allLeagues.Get(key); ok {
-		return append([]LeagueSummary(nil), cached...), nil
-	}
-
-	leagues, err := c.allLeagueFlight.Do(ctx, key, func() ([]LeagueSummary, error) {
-		if cached, ok := c.allLeagues.Get(key); ok {
-			return cached, nil
-		}
+	leagues, err := c.allLeagues.Load(ctx, "all", allLeaguesCacheTTL, func() ([]LeagueSummary, error) {
 		body, err := c.doGet(ctx, "all_leagues.php", nil)
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeList[LeagueSummary](body, "leagues")
-		if err != nil {
-			return nil, err
-		}
-		c.allLeagues.Set(key, parsed, allLeaguesCacheTTL)
-		return parsed, nil
+		return decodeList[LeagueSummary](body, "leagues")
 	})
 	if err != nil {
 		return nil, err
@@ -505,7 +478,10 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now()) + retryAfterBuffer
+		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now(), c.minPause)
+		if pause >= c.minPause && c.minPause >= time.Second {
+			pause += retryAfterBuffer
+		}
 		pause = c.setPause(pause)
 		return nil, pause, fmt.Errorf("%w: HTTP 429 on %s (retry after %s)", ErrRateLimited, endpoint, pause.Round(time.Second))
 	}
@@ -546,9 +522,6 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	if len(body) > maxResponseBytes {
 		return nil, 0, fmt.Errorf("%w: %s response exceeded %d bytes", ErrUnusableAnswer, endpoint, maxResponseBytes)
 	}
-	if looksLikeInvalidKey(body) {
-		return nil, 0, fmt.Errorf("%w: invalid api key on %s", ErrKeyRejected, endpoint)
-	}
 	return body, 0, nil
 }
 
@@ -570,8 +543,8 @@ func (c *APIClient) waitInline(ctx context.Context, d time.Duration) error {
 }
 
 func (c *APIClient) setPause(d time.Duration) time.Duration {
-	if d < minRateLimitPause {
-		d = minRateLimitPause
+	if d < c.minPause {
+		d = c.minPause
 	}
 	if d > maxRateLimitPause {
 		d = maxRateLimitPause
@@ -585,21 +558,24 @@ func (c *APIClient) setPause(d time.Duration) time.Duration {
 	return d
 }
 
-func parseRetryAfter(header string, now time.Time) time.Duration {
+func parseRetryAfter(header string, now time.Time, floor time.Duration) time.Duration {
 	raw := strings.TrimSpace(header)
 	if raw == "" {
+		if floor < time.Second {
+			return floor
+		}
 		return defaultRateLimitPause
 	}
 	if secs, err := strconv.Atoi(raw); err == nil {
 		if secs <= 0 {
-			return minRateLimitPause
+			return floor
 		}
 		return time.Duration(secs) * time.Second
 	}
 	if when, err := http.ParseTime(raw); err == nil {
 		d := when.Sub(now)
 		if d <= 0 {
-			return minRateLimitPause
+			return floor
 		}
 		return d
 	}
@@ -672,11 +648,11 @@ func isDigitsOnly(s string) bool {
 	return true
 }
 
-func cloneEvent(ev *Event) *Event {
-	if ev == nil {
+func clonePtr[T any](p *T) *T {
+	if p == nil {
 		return nil
 	}
-	cp := *ev
+	cp := *p
 	return &cp
 }
 
@@ -687,12 +663,4 @@ func cloneEvents(events []Event) []Event {
 	out := make([]Event, len(events))
 	copy(out, events)
 	return out
-}
-
-func cloneLeague(l *League) *League {
-	if l == nil {
-		return nil
-	}
-	cp := *l
-	return &cp
 }

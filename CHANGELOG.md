@@ -18,14 +18,15 @@ First release.
   filename/folder-based enrichment below TMDB (`lookup_provider_ids: ["tmdb", "imdb"]`)
   that attaches the matched TheSportsDB event ID while skipping auxiliary cards
   (prelims, weigh-ins, countdowns, press conferences).
-- Smart title normalization and strict match scoring for UFC, Boxing, MMA, and
+- Event title normalization and strict match scoring for UFC, Boxing, MMA, and
   other sporting events (punctuation, hyphens, diacritics, Roman numerals,
-  reversed fighter billing, year guards, and two-fighter verification).
-- High-resolution artwork mapping: event posters (`strPoster`, with `strSquare`
-  fallback), fanart backdrops (`strFanart`, with optional `strThumb` fallback),
-  transparent league badges (`strLeagueBadge`) as movie logos, banners
-  (`strBanner`), thumbnails (`strThumb`), square event art (`strSquare`), and
-  YouTube video links (`strVideo`), all host-validated to `thesportsdb.com`.
+  fractional `.5` specials, reversed fighter billing, year guards, and
+  two-fighter verification).
+- Event artwork mapping: event posters (`strPoster`, with `strSquare` fallback),
+  fanart backdrops (`strFanart`, with optional `strThumb` fallback), transparent
+  league badges (`strLeagueBadge`) as movie logos, banners (`strBanner`),
+  thumbnails (`strThumb`), square event art (`strSquare`), and YouTube video
+  links (`strVideo`), all host-validated to `thesportsdb.com`.
 - Spoiler-free overviews (`strDescriptionEN`) by default with opt-in match
   results (`strResult`), venue/location taglines, and ISO 3166-1 alpha-2
   country normalization.

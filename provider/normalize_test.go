@@ -55,6 +55,13 @@ func TestParseEventFromFilePath(t *testing.T) {
 			wantOK:    true,
 		},
 		{
+			name:      "fractional folder without parenthesized year keeps folder subtitle",
+			path:      "/media/sports/UFC 7.5 - The Ultimate Ultimate/UFC.7.5.1995.1080p.mkv",
+			wantTitle: "UFC 7.5 The Ultimate Ultimate",
+			wantYear:  1995,
+			wantOK:    true,
+		},
+		{
 			name:   "prelims file rejected to avoid colliding with main card ID",
 			path:   "/media/sports/UFC 300 Prelims (2024)/UFC.300.Early.Prelims.2024.1080p.mkv",
 			wantOK: false,
@@ -159,6 +166,21 @@ func TestScoreEventMatch(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "boxing matchup rejects sibling sharing surname with different given name",
+			query:  "Alex Rivera vs. Sam Carter",
+			year:   2024,
+			event:  Event{IDEvent: "117", StrEvent: "Jordan Rivera vs Sam Carter", DateEvent: "2024-05-18"},
+			wantOK: false,
+		},
+		{
+			name:     "boxing matchup accepts middle or nickname token with matching surname",
+			query:    "Marco Vega vs. Sam Carter",
+			year:     2024,
+			event:    Event{IDEvent: "118", StrEvent: "Luis Marco Vega vs Sam Carter", DateEvent: "2024-05-18"},
+			wantOK:   true,
+			minScore: 0.85,
+		},
+		{
 			name:   "year mismatch greater than 1 is rejected",
 			query:  "Alex Rivera vs. Sam Carter",
 			year:   2024,
@@ -259,6 +281,9 @@ func TestBuildSearchQueries(t *testing.T) {
 	}
 	if ufc[0].Query != "UFC Fight Night 240" || ufc[0].Season != "2026" {
 		t.Fatalf("ufc[0] = %+v, want prefix + season", ufc[0])
+	}
+	if ufc[1].Query != "UFC Fight Night 240" || ufc[1].Season != "" {
+		t.Fatalf("ufc[1] = %+v, want unseasoned prefix second", ufc[1])
 	}
 
 	boxing := buildSearchQueries("Marcus Vega vs. Ivan Novak II", 2025)

@@ -181,6 +181,42 @@ func alternateTitleAliases(rawCSV, primaryTitle string) []TitleAlias {
 	return aliases
 }
 
+func leagueToSearchResult(l League) (SearchResult, bool) {
+	id := strings.TrimSpace(l.IDLeague)
+	title := strings.TrimSpace(l.StrLeague)
+	if id == "" || title == "" {
+		return SearchResult{}, false
+	}
+	year := leagueFormedYear(l)
+	poster := SanitizeArtworkURL(l.StrPoster)
+	if poster == "" {
+		poster = SanitizeArtworkURL(l.StrBadge)
+	}
+	return SearchResult{
+		ProviderID:       id,
+		ProviderIDs:      map[string]string{capabilityID: id},
+		Title:            title,
+		TitleAliases:     alternateTitleAliases(l.StrLeagueAlternate, title),
+		TitleLanguage:    "en",
+		OriginalLanguage: "en",
+		Year:             year,
+		ImageURL:         poster,
+		Overview:         cleanText(l.StrDescriptionEN),
+	}, true
+}
+
+func leagueFormedYear(l League) int {
+	if y, err := strconv.Atoi(strings.TrimSpace(l.IntFormedYear)); err == nil && y >= 1850 && y <= 2099 {
+		return y
+	}
+	if firstAir := validISODate(l.DateFirstEvent); len(firstAir) >= 4 {
+		if y, err := strconv.Atoi(firstAir[:4]); err == nil {
+			return y
+		}
+	}
+	return 0
+}
+
 func leagueToMetadataResult(l League, seasonCount int) *Result {
 	id := strings.TrimSpace(l.IDLeague)
 	title := strings.TrimSpace(l.StrLeague)
@@ -196,16 +232,8 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		overviewLang = "en"
 	}
 
-	year := 0
-	if y, err := strconv.Atoi(strings.TrimSpace(l.IntFormedYear)); err == nil && y >= 1850 && y <= 2099 {
-		year = y
-	}
+	year := leagueFormedYear(l)
 	firstAir := validISODate(l.DateFirstEvent)
-	if year == 0 && len(firstAir) >= 4 {
-		if y, err := strconv.Atoi(firstAir[:4]); err == nil {
-			year = y
-		}
-	}
 
 	poster := SanitizeArtworkURL(l.StrPoster)
 	if poster == "" {

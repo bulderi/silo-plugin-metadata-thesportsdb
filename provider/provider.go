@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	maxSearchAttempts    = 3
+	maxSearchAttempts    = 4
 	maxSearchResults     = 10
 	externalIDMapTTL     = 24 * time.Hour
 	externalIDMapMaxSize = 4000
@@ -149,6 +149,23 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 		}
 		return c.getSeriesMetadata(ctx, id)
 	}
+	if itemType == "episode" {
+		if !cfg.EnableSeries || id == "" {
+			return nil, nil
+		}
+		ev, err := c.api.LookupEvent(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if ev == nil {
+			return nil, nil
+		}
+		res := eventToMetadataResult(*ev, cfg)
+		if res != nil {
+			res.ItemType = "episode"
+		}
+		return res, nil
+	}
 	if itemType != "movie" {
 		return nil, nil
 	}
@@ -283,21 +300,11 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 		if league == nil {
 			return nil, nil
 		}
-		res := leagueToMetadataResult(*league, 0)
-		if res == nil {
+		res, ok := leagueToSearchResult(*league)
+		if !ok {
 			return nil, nil
 		}
-		return []SearchResult{{
-			ProviderID:       res.ProviderID,
-			ProviderIDs:      res.ProviderIDs,
-			Title:            res.Title,
-			TitleAliases:     res.TitleAliases,
-			TitleLanguage:    res.TitleLanguage,
-			OriginalLanguage: res.OriginalLanguage,
-			Year:             res.Year,
-			ImageURL:         res.PosterURL,
-			Overview:         res.Overview,
-		}}, nil
+		return []SearchResult{res}, nil
 	}
 
 	query := strings.TrimSpace(req.Query)
@@ -333,11 +340,11 @@ func (c *Client) getSeriesMetadata(ctx context.Context, leagueID string) (*Resul
 	if league == nil {
 		return nil, nil
 	}
-	seasonCount := 0
-	if entries, err := c.api.LeagueSeasons(ctx, leagueID); err == nil {
-		seasonCount = len(seasonsToResults(leagueID, entries))
+	entries, err := c.api.LeagueSeasons(ctx, leagueID)
+	if err != nil {
+		return nil, err
 	}
-	return leagueToMetadataResult(*league, seasonCount), nil
+	return leagueToMetadataResult(*league, len(seasonsToResults(leagueID, entries))), nil
 }
 
 // searchMovieEvents combines season-list caching and bounded searchevents.php
@@ -429,12 +436,6 @@ func resolveProviderID(direct string, ids map[string]string) string {
 	if raw == "" && ids != nil {
 		raw = strings.TrimSpace(ids[capabilityID])
 	}
-	if raw == "" {
-		return ""
-	}
-	raw = strings.TrimPrefix(raw, "event:")
-	raw = strings.TrimPrefix(raw, "league:")
-	raw = strings.TrimSpace(raw)
 	if !isDigitsOnly(raw) {
 		return ""
 	}
