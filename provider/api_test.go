@@ -632,7 +632,24 @@ func TestAPIClientRedirectSecurityEdges(t *testing.T) {
 		)
 		api.SetAPIKey(customKey)
 
-		_, err := api.LookupEvent(context.Background(), "100300")
+		// Isolate the scheme check directly using the exact allowedHost from
+		// tlsSrv.URL so Host matches and only the https->http scheme downgrade
+		// triggers rejection (rather than short-circuiting on a port mismatch).
+		tlsURL, err := url.Parse(tlsSrv.URL)
+		if err != nil {
+			t.Fatalf("url.Parse(tlsSrv.URL): %v", err)
+		}
+		sameHostHTTPS := &http.Request{URL: &url.URL{Scheme: "https", Host: tlsURL.Host, Path: "/api/v1/json/123/lookupevent.php"}}
+		if err := api.httpClient.CheckRedirect(sameHostHTTPS, []*http.Request{sameHostHTTPS}); err != nil {
+			t.Fatalf("CheckRedirect(same host + https) = %v, want nil", err)
+		}
+		sameHostHTTP := &http.Request{URL: &url.URL{Scheme: "http", Host: tlsURL.Host, Path: "/api/v1/json/123/lookupevent.php"}}
+		if err := api.httpClient.CheckRedirect(sameHostHTTP, []*http.Request{sameHostHTTPS}); err == nil {
+			t.Fatalf("CheckRedirect(same host + http downgrade) = nil, want error")
+		}
+
+		// Also verify end-to-end redirect refusal and secret redaction.
+		_, err = api.LookupEvent(context.Background(), "100300")
 		if !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("scheme downgrade err = %v, want ErrUnavailable", err)
 		}

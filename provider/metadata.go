@@ -581,24 +581,35 @@ func cleanText(raw string) string {
 	return strings.TrimSpace(s)
 }
 
+// parseStrictHTTPURL parses raw as an HTTP(S) URL with a non-empty hostname and
+// no opaque component, embedded credentials, or explicit port, returning the
+// parsed URL and lowercased hostname.
+func parseStrictHTTPURL(raw string) (*url.URL, string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") {
+		return nil, "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return nil, "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return nil, "", false
+	}
+	return u, host, true
+}
+
 // SanitizeArtworkURL validates that raw is an HTTP(S) artwork URL hosted on
 // thesportsdb.com (without embedded credentials or custom ports) and upgrades
 // http:// to https://.
 func SanitizeArtworkURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") {
-		return ""
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return ""
-	}
-	host := strings.ToLower(u.Hostname())
-	if !isTheSportsDBHost(host) {
+	u, host, ok := parseStrictHTTPURL(raw)
+	if !ok || !isTheSportsDBHost(host) {
 		return ""
 	}
 	u.Scheme = "https"
@@ -629,19 +640,10 @@ func isTheSportsDBHost(hostname string) bool {
 }
 
 func parseYouTubeVideo(rawURL, title string) (Video, bool) {
-	raw := strings.TrimSpace(rawURL)
-	if raw == "" {
+	u, host, ok := parseStrictHTTPURL(rawURL)
+	if !ok {
 		return Video{}, false
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") {
-		return Video{}, false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return Video{}, false
-	}
-	host := strings.ToLower(u.Hostname())
 	var id string
 	switch host {
 	case "youtube.com", "www.youtube.com", "m.youtube.com":

@@ -93,27 +93,55 @@ func FuzzSanitizeArtworkURLAndYouTube(f *testing.F) {
 	})
 }
 
-func FuzzDecodeListAndErrorRedaction(f *testing.F) {
-	f.Add([]byte(`{"event":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`), "custom-key-0001", "30")
-	f.Add([]byte(`{"events":null}`), "key%with/slash+plus space", "9223372037")
-	f.Add([]byte(`{"event":"no data found"}`), "123", "0")
-	f.Add([]byte(`{"message":"Invalid API key"}`), "sample-secret-token", "Wed, 21 Oct 2099 07:28:00 GMT")
-	f.Add([]byte(`<html>bad gateway</html>`), "", "invalid")
-	f.Add([]byte(`{"events":[1,2,3]}`), "key%%25/abc?x=1#frag", "-5")
+func FuzzDecodeList(f *testing.F) {
+	f.Add([]byte(`{"event":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`))
+	f.Add([]byte(`{"events":null}`))
+	f.Add([]byte(`{"event":"no data found"}`))
+	f.Add([]byte(`{"message":"Invalid API key"}`))
+	f.Add([]byte(`<html>bad gateway</html>`))
+	f.Add([]byte(`{"events":[1,2,3]}`))
+	f.Add([]byte(`{"leagues":[{"idLeague":"4443","strLeague":"UFC"}]}`))
+	f.Add([]byte(`{"seasons":[{"strSeason":"2025"}]}`))
 
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-
-	f.Fuzz(func(t *testing.T, body []byte, apiKey, retryHeader string) {
+	f.Fuzz(func(t *testing.T, body []byte) {
 		_, _ = decodeList[Event](body, "event")
 		_, _ = decodeList[Event](body, "events")
 		_, _ = decodeList[League](body, "leagues")
+		_, _ = decodeList[LeagueSummary](body, "leagues")
 		_, _ = decodeList[SeasonEntry](body, "seasons")
+	})
+}
 
+func FuzzParseRetryAfter(f *testing.F) {
+	f.Add("30")
+	f.Add("9223372037")
+	f.Add("9223372036854775807")
+	f.Add("0")
+	f.Add("-5")
+	f.Add("Wed, 21 Oct 2099 07:28:00 GMT")
+	f.Add("Mon, 01 Jan 2020 00:00:00 GMT")
+	f.Add("invalid")
+	f.Add("")
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	f.Fuzz(func(t *testing.T, retryHeader string) {
 		d := parseRetryAfter(retryHeader, now, minRateLimitPause, defaultRateLimitPause)
 		if d <= 0 || d > maxRateLimitPause {
 			t.Fatalf("parseRetryAfter(%q) = %s, want (0, %s]", retryHeader, d, maxRateLimitPause)
 		}
+	})
+}
 
+func FuzzSanitizeHTTPError(f *testing.F) {
+	f.Add("custom-key-0001")
+	f.Add("key%with/slash+plus space")
+	f.Add("123")
+	f.Add("sample-secret-token")
+	f.Add("")
+	f.Add("key%%25/abc?x=1#frag")
+
+	f.Fuzz(func(t *testing.T, apiKey string) {
 		pathEsc := url.PathEscape(apiKey)
 		queryEsc := url.QueryEscape(apiKey)
 		nested := &url.Error{
