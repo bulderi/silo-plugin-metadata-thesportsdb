@@ -3,6 +3,22 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.0 — 2026-12-13
+
+First stable release.
+
+- Built with Go 1.27.5 and updated dependencies (`golang.org/x/net` v0.65.0,
+  `golang.org/x/sys` v0.51.0), resolving Go standard library and `x/net`
+  security advisories.
+- Confined release index generation file access with `os.OpenRoot`, added
+  bounds-checked `int32` conversions, hardened artwork/YouTube URL validation,
+  redirect guards, `Retry-After` overflow bounds, and API key redaction, and
+  added parser fuzz and negative security tests.
+- Hardened CI and release workflows with `govulncheck`, `golangci-lint` v2
+  configuration, `actionlint`, `zizmor`, Dependabot, reproducible release build
+  verification, and isolated Sigstore-verified release publishing
+  (`guard` → `build` → `attest` → `release`).
+
 ## 0.1.0 — 2026-12-13
 
 First release.
