@@ -1,10 +1,13 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -568,5 +571,202 @@ func TestAPIClientKeyPacing(t *testing.T) {
 	api.SetAPIKey("")
 	if got := api.limiter.Limit(); got != rate.Every(freeKeyInterval) || api.limiter.Burst() != freeKeyBurst {
 		t.Fatalf("restored free key limiter = (%v, %d), want (%v, %d)", got, api.limiter.Burst(), rate.Every(freeKeyInterval), freeKeyBurst)
+	}
+}
+
+func TestAPIClientRejectsOversizedResponseBody(t *testing.T) {
+	t.Parallel()
+
+	const customKey = "custom-oversize-key"
+	chunk := bytes.Repeat([]byte("a"), 64*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// Stream slightly more than maxResponseBytes.
+		for written := 0; written <= maxResponseBytes; written += len(chunk) {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+	api.SetAPIKey(customKey)
+
+	_, err := api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrUnusableAnswer) {
+		t.Fatalf("oversized body err = %v, want ErrUnusableAnswer", err)
+	}
+	if strings.Contains(err.Error(), customKey) {
+		t.Fatalf("oversized body error leaked API key: %q", err.Error())
+	}
+}
+
+func TestAPIClientRedirectSecurityEdges(t *testing.T) {
+	t.Parallel()
+
+	const customKey = "custom-redirect-key"
+
+	t.Run("refuses https to http scheme downgrade", func(t *testing.T) {
+		t.Parallel()
+		var plainHits atomic.Int32
+		plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(plainSrv.Close)
+
+		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, plainSrv.URL+r.URL.Path, http.StatusFound)
+		}))
+		t.Cleanup(tlsSrv.Close)
+
+		api := NewAPIClient(
+			WithBaseURL(tlsSrv.URL),
+			WithHTTPClient(tlsSrv.Client()),
+			WithRateLimit(rate.Inf, 10),
+		)
+		api.SetAPIKey(customKey)
+
+		_, err := api.LookupEvent(context.Background(), "100300")
+		if !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("scheme downgrade err = %v, want ErrUnavailable", err)
+		}
+		if strings.Contains(err.Error(), customKey) {
+			t.Fatalf("scheme downgrade error leaked API key: %q", err.Error())
+		}
+		if plainHits.Load() != 0 {
+			t.Fatalf("downgraded server received %d requests, want 0", plainHits.Load())
+		}
+	})
+
+	t.Run("refuses same-host redirect with userinfo", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				u, _ := url.Parse(srv.URL)
+				u.User = url.UserPassword("user", "pass")
+				u.Path = r.URL.Path
+				http.Redirect(w, r, u.String(), http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		t.Cleanup(srv.Close)
+
+		api := NewAPIClient(
+			WithBaseURL(srv.URL),
+			WithHTTPClient(srv.Client()),
+			WithRateLimit(rate.Inf, 10),
+		)
+		api.SetAPIKey(customKey)
+
+		_, err := api.LookupEvent(context.Background(), "100300")
+		if !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("userinfo redirect err = %v, want ErrUnavailable", err)
+		}
+		if strings.Contains(err.Error(), customKey) {
+			t.Fatalf("userinfo redirect error leaked API key: %q", err.Error())
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("hits = %d, want 1 (redirect should be refused before second request)", hits.Load())
+		}
+	})
+
+	t.Run("stops same-host redirect loop after 5 hops", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			http.Redirect(w, r, r.URL.Path, http.StatusFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		api := NewAPIClient(
+			WithBaseURL(srv.URL),
+			WithHTTPClient(srv.Client()),
+			WithRateLimit(rate.Inf, 10),
+		)
+		api.SetAPIKey(customKey)
+
+		_, err := api.LookupEvent(context.Background(), "100300")
+		if !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("redirect loop err = %v, want ErrUnavailable", err)
+		}
+		if strings.Contains(err.Error(), customKey) {
+			t.Fatalf("redirect loop error leaked API key: %q", err.Error())
+		}
+		if hits.Load() != 5 {
+			t.Fatalf("redirect loop hits = %d, want 5", hits.Load())
+		}
+	})
+}
+
+func TestSanitizeHTTPErrorRedactsEncodedAndNestedKeys(t *testing.T) {
+	t.Parallel()
+
+	if got := sanitizeHTTPError(nil, "custom-key"); got != "" {
+		t.Fatalf("sanitizeHTTPError(nil) = %q, want empty", got)
+	}
+
+	const key = "key%with/slash+plus space"
+	pathEsc := url.PathEscape(key)
+	queryEsc := url.QueryEscape(key)
+
+	nested := &url.Error{
+		Op:  "Get",
+		URL: "https://www.thesportsdb.com/api/v1/json/" + pathEsc + "/lookupevent.php",
+		Err: &url.Error{
+			Op:  "Get",
+			URL: "https://www.thesportsdb.com/api/v1/json/" + pathEsc + "/redirect",
+			Err: fmt.Errorf("dial failed for raw=%s path=%s query=%s", key, pathEsc, queryEsc),
+		},
+	}
+
+	got := sanitizeHTTPError(nested, key)
+	for _, needle := range []string{key, pathEsc, queryEsc, "<redacted>25"} {
+		if strings.Contains(got, needle) {
+			t.Fatalf("sanitizeHTTPError() = %q, must not contain %q", got, needle)
+		}
+	}
+	if !strings.Contains(got, "<redacted>") {
+		t.Fatalf("sanitizeHTTPError() = %q, want <redacted> placeholder", got)
+	}
+}
+
+func TestParseRetryAfterCapsOverflow(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{"empty fallback", "", defaultRateLimitPause},
+		{"invalid fallback", "not-a-duration", defaultRateLimitPause},
+		{"zero floor", "0", minRateLimitPause},
+		{"negative floor", "-10", minRateLimitPause},
+		{"normal seconds", "30", 30 * time.Second},
+		{"overflow boundary seconds", "9223372037", maxRateLimitPause},
+		{"max int64 seconds", "9223372036854775807", maxRateLimitPause},
+		{"far future http date", now.Add(24 * time.Hour).Format(http.TimeFormat), maxRateLimitPause},
+		{"past http date", now.Add(-time.Minute).Format(http.TimeFormat), minRateLimitPause},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := parseRetryAfter(tt.header, now, minRateLimitPause, defaultRateLimitPause)
+			if got != tt.want {
+				t.Fatalf("parseRetryAfter(%q) = %s, want %s", tt.header, got, tt.want)
+			}
+		})
 	}
 }

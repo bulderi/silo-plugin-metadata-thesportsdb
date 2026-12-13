@@ -582,30 +582,50 @@ func cleanText(raw string) string {
 }
 
 // SanitizeArtworkURL validates that raw is an HTTP(S) artwork URL hosted on
-// thesportsdb.com (without embedded credentials) and upgrades http:// to https://.
+// thesportsdb.com (without embedded credentials or custom ports) and upgrades
+// http:// to https://.
 func SanitizeArtworkURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || u.User != nil {
+	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") {
 		return ""
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "https" && scheme != "http" {
 		return ""
 	}
-	if !isTheSportsDBHost(u.Hostname()) {
+	host := strings.ToLower(u.Hostname())
+	if !isTheSportsDBHost(host) {
 		return ""
 	}
 	u.Scheme = "https"
+	u.Host = host
 	return u.String()
 }
 
 func isTheSportsDBHost(hostname string) bool {
 	host := strings.ToLower(strings.TrimSpace(hostname))
-	return host == "thesportsdb.com" || strings.HasSuffix(host, ".thesportsdb.com")
+	if host != "thesportsdb.com" && !strings.HasSuffix(host, ".thesportsdb.com") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func parseYouTubeVideo(rawURL, title string) (Video, bool) {
@@ -614,7 +634,11 @@ func parseYouTubeVideo(rawURL, title string) (Video, bool) {
 		return Video{}, false
 	}
 	u, err := url.Parse(raw)
-	if err != nil {
+	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil || u.Port() != "" || strings.Contains(u.Host, ":") {
+		return Video{}, false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
 		return Video{}, false
 	}
 	host := strings.ToLower(u.Hostname())

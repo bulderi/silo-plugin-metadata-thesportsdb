@@ -584,3 +584,57 @@ func TestNormalizeCountryCode(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeArtworkURLAndYouTubeNegativeCases(t *testing.T) {
+	t.Parallel()
+
+	artworkTests := []struct {
+		in   string
+		want string
+	}{
+		{"https://r2.thesportsdb.com/images/media/event/poster/a.jpg", "https://r2.thesportsdb.com/images/media/event/poster/a.jpg"},
+		{"HTTP://R2.TheSportsDB.COM/images/a.jpg", "https://r2.thesportsdb.com/images/a.jpg"},
+		{"https://thesportsdb.com/images/a.jpg", "https://thesportsdb.com/images/a.jpg"},
+		{"https://.thesportsdb.com/images/a.jpg", ""},
+		{"https://a..thesportsdb.com/images/a.jpg", ""},
+		{"https://-bad.thesportsdb.com/images/a.jpg", ""},
+		{"https://r2.thesportsdb.com.evil.example/a.jpg", ""},
+		{"https://evilthesportsdb.com/a.jpg", ""},
+		{"http://r2.thesportsdb.com:80/a.jpg", ""},
+		{"https://r2.thesportsdb.com:8443/a.jpg", ""},
+		{"https://r2.thesportsdb.com:/a.jpg", ""},
+		{"https://user:pass@r2.thesportsdb.com/a.jpg", ""},
+		{"https:r2.thesportsdb.com/a.jpg", ""},
+		{"javascript:alert(1)", ""},
+		{"file:///etc/passwd", ""},
+	}
+	for _, tt := range artworkTests {
+		if got := SanitizeArtworkURL(tt.in); got != tt.want {
+			t.Errorf("SanitizeArtworkURL(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+
+	ytTests := []struct {
+		in     string
+		wantID string
+		wantOK bool
+	}{
+		{"https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ", true},
+		{"http://youtu.be/abcDEF12345", "abcDEF12345", true},
+		{"https://youtube.com/embed/abcDEF12345?si=1", "abcDEF12345", true},
+		{"https://m.youtube.com/shorts/abcDEF12345/", "abcDEF12345", true},
+		{"javascript://www.youtube.com/watch?v=dQw4w9WgXcQ", "", false},
+		{"ftp://youtu.be/abcDEF12345", "", false},
+		{"//youtu.be/abcDEF12345", "", false},
+		{"https://user:pass@youtu.be/abcDEF12345", "", false},
+		{"https://www.youtube.com:8443/watch?v=dQw4w9WgXcQ", "", false},
+		{"https://www.youtube.com/watch?v=short", "", false},
+		{"https://www.youtube.com/watch?v=bad!chars!!", "", false},
+	}
+	for _, tt := range ytTests {
+		vid, ok := parseYouTubeVideo(tt.in, "Highlight")
+		if ok != tt.wantOK || vid.SiteKey != tt.wantID {
+			t.Errorf("parseYouTubeVideo(%q) = (%q, %v), want (%q, %v)", tt.in, vid.SiteKey, ok, tt.wantID, tt.wantOK)
+		}
+	}
+}

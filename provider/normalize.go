@@ -277,10 +277,13 @@ func extractNumberedPrefix(title string) (numberedPrefix, bool) {
 // stripNumberedPrefix removes a leading promotion+number prefix from title,
 // returning the remaining subtitle (e.g. "UFC 17.5 Ultimate Brazil" -> "Ultimate Brazil").
 func stripNumberedPrefix(title string, np numberedPrefix) string {
-	lowerTitle := strings.ToLower(strings.TrimSpace(title))
-	lowerPrefix := strings.ToLower(strings.TrimSpace(np.Prefix))
-	if strings.HasPrefix(lowerTitle, lowerPrefix+" ") {
-		return strings.TrimSpace(title[len(np.Prefix):])
+	trimmed := strings.TrimSpace(title)
+	prefix := strings.TrimSpace(np.Prefix)
+	if prefix == "" || len(trimmed) <= len(prefix) {
+		return ""
+	}
+	if strings.EqualFold(trimmed[:len(prefix)], prefix) && trimmed[len(prefix)] == ' ' {
+		return strings.TrimSpace(trimmed[len(prefix)+1:])
 	}
 	return ""
 }

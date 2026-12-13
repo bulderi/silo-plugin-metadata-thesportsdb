@@ -179,7 +179,10 @@ func (c *APIClient) installRedirectGuard() {
 		return
 	}
 	base, err := url.Parse(c.baseURL)
-	if err != nil || base.Host == "" {
+	if err != nil || base.Host == "" || base.Scheme == "" {
+		c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return errors.New("refusing redirect without valid base url")
+		}
 		return
 	}
 	allowedHost := strings.ToLower(base.Host)
@@ -188,7 +191,9 @@ func (c *APIClient) installRedirectGuard() {
 		if len(via) >= 5 {
 			return errors.New("stopped after 5 redirects")
 		}
-		if strings.ToLower(req.URL.Host) != allowedHost || strings.ToLower(req.URL.Scheme) != allowedScheme {
+		if req.URL == nil || req.URL.User != nil ||
+			strings.ToLower(req.URL.Host) != allowedHost ||
+			strings.ToLower(req.URL.Scheme) != allowedScheme {
 			return errors.New("refusing cross-host redirect")
 		}
 		return nil
@@ -533,6 +538,9 @@ func parseRetryAfter(header string, now time.Time, floor, fallback time.Duration
 		if secs <= 0 {
 			return floor
 		}
+		if int64(secs) >= int64(maxRateLimitPause/time.Second) {
+			return maxRateLimitPause
+		}
 		return time.Duration(secs) * time.Second
 	}
 	if when, err := http.ParseTime(raw); err == nil {
@@ -540,20 +548,38 @@ func parseRetryAfter(header string, now time.Time, floor, fallback time.Duration
 		if d <= 0 {
 			return floor
 		}
+		if d > maxRateLimitPause {
+			return maxRateLimitPause
+		}
 		return d
 	}
 	return fallback
 }
 
 func sanitizeHTTPError(err error, apiKey string) string {
-	var ue *url.Error
-	msg := err.Error()
-	if errors.As(err, &ue) && ue.Err != nil {
-		msg = ue.Err.Error()
+	if err == nil {
+		return ""
 	}
+	for {
+		var ue *url.Error
+		if !errors.As(err, &ue) || ue.Err == nil {
+			break
+		}
+		err = ue.Err
+	}
+	msg := err.Error()
 	if apiKey != "" && apiKey != FreeAPIKey {
-		msg = strings.ReplaceAll(msg, apiKey, "<redacted>")
-		msg = strings.ReplaceAll(msg, url.PathEscape(apiKey), "<redacted>")
+		// Redact longest encoded forms first so keys containing '%', '+', or
+		// spaces cannot leave partial escape sequences behind.
+		variants := []string{url.PathEscape(apiKey), url.QueryEscape(apiKey), apiKey}
+		slices.SortFunc(variants, func(a, b string) int {
+			return len(b) - len(a)
+		})
+		for _, v := range variants {
+			if v != "" {
+				msg = strings.ReplaceAll(msg, v, "<redacted>")
+			}
+		}
 	}
 	return msg
 }
