@@ -87,7 +87,7 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 	if qComp == "" || eComp == "" {
 		return 0, false
 	}
-	if isAuxiliaryEvent(queryTitle) && !isAuxiliaryEvent(ev.StrEvent) {
+	if isAuxiliaryEvent(queryTitle) != isAuxiliaryEvent(ev.StrEvent) {
 		return 0, false
 	}
 
@@ -187,7 +187,7 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 	// TheSportsDB, so allow an exact-year subtitle match when the candidate has
 	// no conflicting event number.
 	if qHasPrefix {
-		if qPrefix.isFractional() && !eHasPrefix && queryYear > 0 && evYear == queryYear {
+		if qPrefix.isFractional() && !eHasPrefix && (queryYear == 0 || evYear == queryYear) {
 			if score, ok := scoreFractionalSubtitleMatch(qComp, qPrefix, eComp, queryYear); ok {
 				return score, true
 			}
@@ -213,17 +213,26 @@ func scoreFractionalSubtitleMatch(qComp string, qPrefix numberedPrefix, eComp st
 	if sub == "" {
 		return 0, false
 	}
-	yearToken := strconv.Itoa(year)
 	promoWords := strings.Fields(strings.ToLower(qPrefix.Display))
+	drop := append([]string{"1", "2", "3"}, promoWords...)
+	if year > 0 {
+		drop = append(drop, strconv.Itoa(year))
+	}
 
-	cleanSub := stripTokens(sub, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
-	cleanCand := stripTokens(eComp, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
+	cleanSub := stripTokens(sub, drop...)
+	cleanCand := stripTokens(eComp, drop...)
 	if cleanSub == "" || cleanCand == "" {
 		return 0, false
 	}
 	sim := tokenSimilarity(cleanSub, cleanCand)
 	if sim < 0.75 {
 		return 0, false
+	}
+	// Year-confirmed specials clear minFilePathMatchScore (0.80); yearless
+	// queries stay between minSearchResultScore (0.55) and 0.80 so manual
+	// Search works without auto-linking ambiguous specials.
+	if year == 0 {
+		return clampScore(0.65 + 0.10*sim), true
 	}
 	return clampScore(0.85 + 0.10*sim), true
 }

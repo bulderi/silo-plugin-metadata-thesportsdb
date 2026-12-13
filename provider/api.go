@@ -57,6 +57,8 @@ type APIClient struct {
 	httpClient    *http.Client
 	now           func() time.Time
 	minPause      time.Duration
+	defaultPause  time.Duration
+	retryBuffer   time.Duration
 	maxInlineWait time.Duration
 
 	mu            sync.Mutex
@@ -125,11 +127,17 @@ func WithMaxInlineWait(d time.Duration) APIOption {
 	}
 }
 
-// withMinPause lets tests exercise short inline retries deterministically.
-func withMinPause(d time.Duration) APIOption {
+// withRetryTiming lets tests exercise short inline retries deterministically.
+func withRetryTiming(minPause, defaultPause, buffer time.Duration) APIOption {
 	return func(c *APIClient) {
-		if d > 0 {
-			c.minPause = d
+		if minPause > 0 {
+			c.minPause = minPause
+		}
+		if defaultPause > 0 {
+			c.defaultPause = defaultPause
+		}
+		if buffer >= 0 {
+			c.retryBuffer = buffer
 		}
 	}
 }
@@ -142,6 +150,8 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 		httpClient:    &http.Client{Timeout: defaultHTTPTimeout},
 		now:           time.Now,
 		minPause:      minRateLimitPause,
+		defaultPause:  defaultRateLimitPause,
+		retryBuffer:   retryAfterBuffer,
 		maxInlineWait: defaultMaxInlineWait,
 		apiKey:        FreeAPIKey,
 		limiter:       rate.NewLimiter(rate.Every(freeKeyInterval), freeKeyBurst),
@@ -470,11 +480,8 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now(), c.minPause)
-		if pause >= c.minPause && c.minPause >= time.Second {
-			pause += retryAfterBuffer
-		}
-		pause = c.setPause(pause)
+		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now(), c.minPause, c.defaultPause)
+		pause = c.setPause(pause + c.retryBuffer)
 		return nil, pause, fmt.Errorf("%w: HTTP 429 on %s (retry after %s)", ErrRateLimited, endpoint, pause.Round(time.Second))
 	}
 
@@ -550,13 +557,10 @@ func (c *APIClient) setPause(d time.Duration) time.Duration {
 	return d
 }
 
-func parseRetryAfter(header string, now time.Time, floor time.Duration) time.Duration {
+func parseRetryAfter(header string, now time.Time, floor, fallback time.Duration) time.Duration {
 	raw := strings.TrimSpace(header)
 	if raw == "" {
-		if floor < time.Second {
-			return floor
-		}
-		return defaultRateLimitPause
+		return fallback
 	}
 	if secs, err := strconv.Atoi(raw); err == nil {
 		if secs <= 0 {
@@ -571,7 +575,7 @@ func parseRetryAfter(header string, now time.Time, floor time.Duration) time.Dur
 		}
 		return d
 	}
-	return defaultRateLimitPause
+	return fallback
 }
 
 func sanitizeHTTPError(err error, apiKey string) string {

@@ -175,6 +175,22 @@ func alternateTitleAliases(rawCSV, primaryTitle string) []TitleAlias {
 	return aliases
 }
 
+func leagueSummaryToSearchResult(m LeagueSummary) (SearchResult, bool) {
+	id := strings.TrimSpace(m.IDLeague)
+	title := strings.TrimSpace(m.StrLeague)
+	if id == "" || title == "" {
+		return SearchResult{}, false
+	}
+	return SearchResult{
+		ProviderID:       id,
+		ProviderIDs:      map[string]string{CapabilityID: id},
+		Title:            title,
+		TitleAliases:     alternateTitleAliases(m.StrLeagueAlternate, title),
+		TitleLanguage:    "en",
+		OriginalLanguage: "en",
+	}, true
+}
+
 func leagueToSearchResult(l League) (SearchResult, bool) {
 	id := strings.TrimSpace(l.IDLeague)
 	title := strings.TrimSpace(l.StrLeague)

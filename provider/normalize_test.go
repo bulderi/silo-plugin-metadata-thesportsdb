@@ -272,6 +272,22 @@ func TestScoreEventMatch(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "main card query rejects auxiliary prelims event",
+			query:  "UFC 300: Alpha vs. Beta",
+			year:   2024,
+			event:  Event{IDEvent: "120", StrEvent: "UFC 300 Prelims", DateEvent: "2024-04-13"},
+			wantOK: false,
+		},
+		{
+			name:     "yearless fractional UFC 17.5 matches for manual search below auto-link threshold",
+			query:    "UFC 17.5: Ultimate Brazil",
+			year:     0,
+			event:    Event{IDEvent: "121", StrEvent: "UFC Ultimate Brazil", DateEvent: "1998-10-16"},
+			wantOK:   true,
+			minScore: minSearchResultScore,
+			maxScore: minFilePathMatchScore - 0.01,
+		},
+		{
 			name:   "fractional UFC 7.5 rejects wrong year unnumbered special",
 			query:  "UFC 7.5: The Ultimate Ultimate",
 			year:   1995,

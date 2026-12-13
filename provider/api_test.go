@@ -536,7 +536,7 @@ func TestAPIClientInlineWaitRetriesAndSucceeds(t *testing.T) {
 		WithBaseURL(srv.URL),
 		WithHTTPClient(srv.Client()),
 		WithRateLimit(rate.Inf, 10),
-		withMinPause(10*time.Millisecond),
+		withRetryTiming(10*time.Millisecond, 10*time.Millisecond, 0),
 		WithMaxInlineWait(time.Second),
 	)
 

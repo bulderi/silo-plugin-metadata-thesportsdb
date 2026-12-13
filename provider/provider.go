@@ -318,16 +318,9 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 	matches := rankLeagueMatches(query, leagues, maxSearchResults)
 	out := make([]SearchResult, 0, len(matches))
 	for _, m := range matches {
-		id := strings.TrimSpace(m.IDLeague)
-		title := strings.TrimSpace(m.StrLeague)
-		out = append(out, SearchResult{
-			ProviderID:       id,
-			ProviderIDs:      map[string]string{CapabilityID: id},
-			Title:            title,
-			TitleAliases:     alternateTitleAliases(m.StrLeagueAlternate, title),
-			TitleLanguage:    "en",
-			OriginalLanguage: "en",
-		})
+		if res, ok := leagueSummaryToSearchResult(m); ok {
+			out = append(out, res)
+		}
 	}
 	return out, nil
 }

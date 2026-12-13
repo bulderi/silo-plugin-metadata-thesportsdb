@@ -394,6 +394,13 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 		out = append(out, eventSearchQuery{Query: q, Season: s})
 	}
 
+	addBoth := func(q string) {
+		if season != "" {
+			add(q, season)
+		}
+		add(q, "")
+	}
+
 	if np, ok := extractNumberedPrefix(folded); ok {
 		if np.isFractional() {
 			// TheSportsDB omits ".5" numbers on classic UFC specials (e.g.
@@ -411,14 +418,8 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 		}
 		// Numbered promotion events (UFC 334, UFC Fight Night 293, etc.) resolve
 		// in one call by prefix; try unseasoned prefix second so ±1 year dates work.
-		if season != "" {
-			add(np.Prefix, season)
-		}
-		add(np.Prefix, "")
-		if season != "" {
-			add(foldedArabic, season)
-		}
-		add(foldedArabic, "")
+		addBoth(np.Prefix)
+		addBoth(foldedArabic)
 		return out
 	}
 
@@ -428,6 +429,12 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 	}
 
 	m, hasVS := splitMatchup(foldedArabic)
+	withSequel := func(base string) string {
+		if m.Sequel != "" {
+			return base + " " + m.Sequel
+		}
+		return base
+	}
 	if hasVS {
 		baseMatchup := m.Left + " vs " + m.Right
 		// If the query had a rematch number ("II"/"2") and a year, also try
@@ -437,34 +444,17 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 		}
 		// If the title had an unnumbered promotion prefix ("UFC Fight Night: A vs B"),
 		// also try the bare matchup ("A vs B") since TheSportsDB inserts the card number.
-		withSeq := baseMatchup
-		if m.Sequel != "" {
-			withSeq += " " + m.Sequel
-		}
-		if !strings.EqualFold(withSeq, foldedArabic) {
-			if season != "" {
-				add(withSeq, season)
-			}
-			add(withSeq, "")
+		if withSeq := withSequel(baseMatchup); !strings.EqualFold(withSeq, foldedArabic) {
+			addBoth(withSeq)
 		}
 		// Reversed billing ("B vs A") catches events listed under the other fighter.
-		rev := m.Right + " vs " + m.Left
-		if m.Sequel != "" {
-			rev += " " + m.Sequel
-		}
-		if season != "" {
-			add(rev, season)
-		}
-		add(rev, "")
+		addBoth(withSequel(m.Right + " vs " + m.Left))
 	}
 
 	add(foldedArabic, "")
 
 	if cleaned != foldedArabic {
-		if season != "" {
-			add(replaceTrailingRoman(cleaned), season)
-		}
-		add(replaceTrailingRoman(cleaned), "")
+		addBoth(replaceTrailingRoman(cleaned))
 	}
 
 	// Surname-only fallback ("Fury vs Usyk") when both sides have first+last names.
@@ -472,14 +462,7 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 		lf := strings.Fields(m.Left)
 		rf := strings.Fields(m.Right)
 		if len(lf) >= 2 && len(rf) >= 2 {
-			short := lf[len(lf)-1] + " vs " + rf[len(rf)-1]
-			if m.Sequel != "" {
-				short += " " + m.Sequel
-			}
-			if season != "" {
-				add(short, season)
-			}
-			add(short, "")
+			addBoth(withSequel(lf[len(lf)-1] + " vs " + rf[len(rf)-1]))
 		}
 	}
 
