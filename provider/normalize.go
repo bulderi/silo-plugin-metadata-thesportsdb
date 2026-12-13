@@ -276,6 +276,24 @@ func stripNumberedPrefix(title string, np numberedPrefix) string {
 	return ""
 }
 
+// cleanFractionalSubtitleQuery strips leading "The" and trailing event index
+// digits ("1", "2", "3") from a fractional special's subtitle so searchevents
+// queries match TheSportsDB naming (e.g. "The Ultimate Ultimate" -> "Ultimate Ultimate",
+// "Ultimate Japan 1" -> "Ultimate Japan").
+func cleanFractionalSubtitleQuery(sub string) string {
+	fields := strings.Fields(sub)
+	if len(fields) > 1 && strings.EqualFold(fields[0], "the") {
+		fields = fields[1:]
+	}
+	if len(fields) > 1 {
+		switch fields[len(fields)-1] {
+		case "1", "2", "3":
+			fields = fields[:len(fields)-1]
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
 // splitMatchup extracts the two sides and optional sequel digit ("2", "3") from
 // a title containing "vs", such as "Tyson Fury vs Oleksandr Usyk 2" or
 // "UFC 334 Gane vs Hokit".
@@ -371,12 +389,16 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 	if np, ok := extractNumberedPrefix(folded); ok {
 		if np.isFractional() {
 			// TheSportsDB omits ".5" numbers on classic UFC specials (e.g.
-			// "UFC 17.5: Ultimate Brazil" is stored as "UFC Ultimate Brazil").
-			if sub := stripNumberedPrefix(foldedArabic, np); sub != "" {
+			// "UFC 7.5: The Ultimate Ultimate" -> "Ultimate Ultimate 1995",
+			// "UFC 17.5: Ultimate Brazil" -> "UFC Ultimate Brazil").
+			if sub := cleanFractionalSubtitleQuery(stripNumberedPrefix(foldedArabic, np)); sub != "" {
 				if season != "" {
 					add(sub, season)
+					add(np.Prefix, season)
 				}
 				add(sub, "")
+				add(np.Prefix, "")
+				return out
 			}
 		}
 		// Numbered promotion events (UFC 334, UFC Fight Night 293, etc.) resolve

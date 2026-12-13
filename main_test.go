@@ -262,8 +262,12 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 	if err != nil || singleBad.GetUrl() != "" {
 		t.Fatalf("ResolveImageURL(file) = (%q, %v), want empty", singleBad.GetUrl(), err)
 	}
+	singleForeign, err := ms.ResolveImageURL(ctx, &pluginv1.ResolveImageURLRequest{Path: "https://evil.example/a.jpg"})
+	if err != nil || singleForeign.GetUrl() != "" {
+		t.Fatalf("ResolveImageURL(foreign https) = (%q, %v), want empty", singleForeign.GetUrl(), err)
+	}
 	batch, err := ms.ResolveImageURLs(ctx, &pluginv1.ResolveImageURLsRequest{
-		Paths: []string{"https://r2.thesportsdb.com/a.jpg", "http://insecure.example/b.jpg"},
+		Paths: []string{"https://r2.thesportsdb.com/a.jpg", "https://evil.example/c.jpg", "http://insecure.example/b.jpg"},
 	})
 	if err != nil || !reflect.DeepEqual(batch.GetUrls(), map[string]string{"https://r2.thesportsdb.com/a.jpg": "https://r2.thesportsdb.com/a.jpg"}) {
 		t.Fatalf("ResolveImageURLs() = (%v, %v)", batch.GetUrls(), err)
@@ -300,6 +304,13 @@ func TestGRPCStatusMapping(t *testing.T) {
 				t.Fatalf("GetMetadata() status = %v (%v), want %v", got, err, tt.wantCode)
 			}
 		})
+	}
+
+	if got := status.Code(lookupStatus(context.DeadlineExceeded)); got != codes.DeadlineExceeded {
+		t.Fatalf("lookupStatus(DeadlineExceeded) = %v, want DeadlineExceeded", got)
+	}
+	if got := status.Code(lookupStatus(context.Canceled)); got != codes.Canceled {
+		t.Fatalf("lookupStatus(Canceled) = %v, want Canceled", got)
 	}
 }
 

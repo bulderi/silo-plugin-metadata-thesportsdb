@@ -22,9 +22,12 @@ func eventToSearchResult(ev Event) SearchResult {
 			Kind:     "alternate",
 		})
 	}
-	img := sanitizeArtworkURL(ev.StrPoster)
+	img := SanitizeArtworkURL(ev.StrPoster)
 	if img == "" {
-		img = sanitizeArtworkURL(ev.StrThumb)
+		img = SanitizeArtworkURL(ev.StrSquare)
+	}
+	if img == "" {
+		img = SanitizeArtworkURL(ev.StrThumb)
 	}
 	return SearchResult{
 		ProviderID:       id,
@@ -63,14 +66,19 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 		})
 	}
 
-	backdrop := sanitizeArtworkURL(ev.StrFanart)
+	poster := SanitizeArtworkURL(ev.StrPoster)
+	if poster == "" {
+		poster = SanitizeArtworkURL(ev.StrSquare)
+	}
+
+	backdrop := SanitizeArtworkURL(ev.StrFanart)
 	if backdrop == "" && cfg.UseThumbAsBackdropFallback {
-		backdrop = sanitizeArtworkURL(ev.StrThumb)
+		backdrop = SanitizeArtworkURL(ev.StrThumb)
 	}
 
 	logo := ""
 	if cfg.UseLeagueBadgeAsLogo {
-		logo = sanitizeArtworkURL(ev.StrLeagueBadge)
+		logo = SanitizeArtworkURL(ev.StrLeagueBadge)
 	}
 
 	var studios []string
@@ -106,46 +114,71 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 		Countries:        countries,
 		Keywords:         eventKeywords(ev),
 		OriginalLanguage: "en",
-		PosterURL:        sanitizeArtworkURL(ev.StrPoster),
+		PosterURL:        poster,
 		BackdropURL:      backdrop,
 		LogoURL:          logo,
 		Videos:           videos,
 	}
 }
 
-func eventToImages(ev Event, cfg Config) []Image {
-	var images []Image
-	seen := make(map[string]struct{})
-	add := func(kind, rawURL string, rating float64) {
-		u := sanitizeArtworkURL(rawURL)
-		if u == "" {
-			return
-		}
-		key := kind + "|" + u
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		images = append(images, Image{
-			Kind:     kind,
-			URL:      u,
-			Language: "en",
-			Rating:   rating,
-		})
-	}
+type imageBuilder struct {
+	images []Image
+	seen   map[string]struct{}
+}
 
-	add("poster", ev.StrPoster, 10.0)
-	add("backdrop", ev.StrFanart, 10.0)
+func (b *imageBuilder) add(kind, rawURL string, rating float64) {
+	u := SanitizeArtworkURL(rawURL)
+	if u == "" {
+		return
+	}
+	if b.seen == nil {
+		b.seen = make(map[string]struct{})
+	}
+	key := kind + "|" + u
+	if _, dup := b.seen[key]; dup {
+		return
+	}
+	b.seen[key] = struct{}{}
+	b.images = append(b.images, Image{
+		Kind:     kind,
+		URL:      u,
+		Language: "en",
+		Rating:   rating,
+	})
+}
+
+func eventToImages(ev Event, cfg Config) []Image {
+	var b imageBuilder
+	b.add("poster", ev.StrPoster, 10.0)
+	if SanitizeArtworkURL(ev.StrPoster) == "" {
+		b.add("poster", ev.StrSquare, 5.0)
+	}
+	b.add("backdrop", ev.StrFanart, 10.0)
 	if cfg.UseThumbAsBackdropFallback {
-		add("backdrop", ev.StrThumb, 6.0)
+		b.add("backdrop", ev.StrThumb, 6.0)
 	}
 	if cfg.UseLeagueBadgeAsLogo {
-		add("logo", ev.StrLeagueBadge, 8.0)
+		b.add("logo", ev.StrLeagueBadge, 8.0)
 	}
-	add("banner", ev.StrBanner, 8.0)
-	add("thumb", ev.StrThumb, 8.0)
+	b.add("banner", ev.StrBanner, 8.0)
+	b.add("thumb", ev.StrThumb, 8.0)
+	b.add("thumb", ev.StrSquare, 6.0)
+	return b.images
+}
 
-	return images
+func alternateTitleAliases(rawCSV, primaryTitle string) []TitleAlias {
+	var aliases []TitleAlias
+	for _, alt := range strings.Split(rawCSV, ",") {
+		alt = strings.TrimSpace(alt)
+		if alt != "" && !strings.EqualFold(alt, primaryTitle) {
+			aliases = append(aliases, TitleAlias{
+				Title:    alt,
+				Language: "en",
+				Kind:     "alternate",
+			})
+		}
+	}
+	return aliases
 }
 
 func leagueToMetadataResult(l League, seasonCount int) *Result {
@@ -155,17 +188,7 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		return nil
 	}
 
-	var aliases []TitleAlias
-	for _, alt := range strings.Split(l.StrLeagueAlternate, ",") {
-		alt = strings.TrimSpace(alt)
-		if alt != "" && !strings.EqualFold(alt, title) {
-			aliases = append(aliases, TitleAlias{
-				Title:    alt,
-				Language: "en",
-				Kind:     "alternate",
-			})
-		}
-	}
+	aliases := alternateTitleAliases(l.StrLeagueAlternate, title)
 
 	overview := cleanText(l.StrDescriptionEN)
 	overviewLang := ""
@@ -184,13 +207,13 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		}
 	}
 
-	poster := sanitizeArtworkURL(l.StrPoster)
+	poster := SanitizeArtworkURL(l.StrPoster)
 	if poster == "" {
-		poster = sanitizeArtworkURL(l.StrBadge)
+		poster = SanitizeArtworkURL(l.StrBadge)
 	}
-	logo := sanitizeArtworkURL(l.StrLogo)
+	logo := SanitizeArtworkURL(l.StrLogo)
 	if logo == "" {
-		logo = sanitizeArtworkURL(l.StrBadge)
+		logo = SanitizeArtworkURL(l.StrBadge)
 	}
 
 	var countries []string
@@ -216,42 +239,22 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		OriginalLanguage: "en",
 		EpisodeLabels:    "air_date",
 		PosterURL:        poster,
-		BackdropURL:      sanitizeArtworkURL(l.StrFanart1),
+		BackdropURL:      SanitizeArtworkURL(l.StrFanart1),
 		LogoURL:          logo,
 	}
 }
 
 func leagueToImages(l League) []Image {
-	var images []Image
-	seen := make(map[string]struct{})
-	add := func(kind, rawURL string, rating float64) {
-		u := sanitizeArtworkURL(rawURL)
-		if u == "" {
-			return
-		}
-		key := kind + "|" + u
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		images = append(images, Image{
-			Kind:     kind,
-			URL:      u,
-			Language: "en",
-			Rating:   rating,
-		})
-	}
-
-	add("poster", l.StrPoster, 10.0)
-	add("backdrop", l.StrFanart1, 10.0)
-	add("backdrop", l.StrFanart2, 9.0)
-	add("backdrop", l.StrFanart3, 8.0)
-	add("backdrop", l.StrFanart4, 7.0)
-	add("logo", l.StrLogo, 10.0)
-	add("logo", l.StrBadge, 8.0)
-	add("banner", l.StrBanner, 8.0)
-
-	return images
+	var b imageBuilder
+	b.add("poster", l.StrPoster, 10.0)
+	b.add("backdrop", l.StrFanart1, 10.0)
+	b.add("backdrop", l.StrFanart2, 9.0)
+	b.add("backdrop", l.StrFanart3, 8.0)
+	b.add("backdrop", l.StrFanart4, 7.0)
+	b.add("logo", l.StrLogo, 10.0)
+	b.add("logo", l.StrBadge, 8.0)
+	b.add("banner", l.StrBanner, 8.0)
+	return b.images
 }
 
 func seasonsToResults(leagueID string, entries []SeasonEntry) []SeasonResult {
@@ -306,12 +309,12 @@ func eventsToEpisodes(seasonNumber int, events []Event, cfg Config) []EpisodeRes
 		if overview != "" {
 			overviewLang = "en"
 		}
-		still := sanitizeArtworkURL(ev.StrThumb)
+		still := SanitizeArtworkURL(ev.StrThumb)
 		if still == "" {
-			still = sanitizeArtworkURL(ev.StrFanart)
+			still = SanitizeArtworkURL(ev.StrFanart)
 		}
 		if still == "" {
-			still = sanitizeArtworkURL(ev.StrPoster)
+			still = SanitizeArtworkURL(ev.StrPoster)
 		}
 		out = append(out, EpisodeResult{
 			ProviderID:       strings.TrimSpace(ev.IDEvent),
@@ -527,28 +530,31 @@ func cleanText(raw string) string {
 	return strings.TrimSpace(s)
 }
 
-func sanitizeArtworkURL(raw string) string {
+// SanitizeArtworkURL validates that raw is an HTTP(S) artwork URL hosted on
+// thesportsdb.com (without embedded credentials) and upgrades http:// to https://.
+func SanitizeArtworkURL(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
 	}
 	u, err := url.Parse(s)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.User != nil {
 		return ""
 	}
-	switch strings.ToLower(u.Scheme) {
-	case "https":
-		return u.String()
-	case "http":
-		host := strings.ToLower(u.Hostname())
-		if host == "www.thesportsdb.com" || host == "thesportsdb.com" || strings.HasSuffix(host, ".thesportsdb.com") {
-			u.Scheme = "https"
-			return u.String()
-		}
-		return ""
-	default:
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
 		return ""
 	}
+	if !isTheSportsDBHost(u.Hostname()) {
+		return ""
+	}
+	u.Scheme = "https"
+	return u.String()
+}
+
+func isTheSportsDBHost(hostname string) bool {
+	host := strings.ToLower(strings.TrimSpace(hostname))
+	return host == "thesportsdb.com" || strings.HasSuffix(host, ".thesportsdb.com")
 }
 
 func parseYouTubeVideo(rawURL, title string) (Video, bool) {

@@ -360,3 +360,101 @@ func TestAPIClientInlineWaitRespectsRequestDeadline(t *testing.T) {
 		t.Fatalf("hits = %d, want 1", hits.Load())
 	}
 }
+
+func TestAPIClientHTTPTimeoutMapsToUnavailable(t *testing.T) {
+	t.Parallel()
+
+	block := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-block:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() {
+		close(block)
+		srv.Close()
+	})
+
+	hc := srv.Client()
+	hc.Timeout = 50 * time.Millisecond
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(hc),
+		WithRateLimit(rate.Inf, 10),
+	)
+
+	_, err := api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("httpClient timeout err = %v, want ErrUnavailable", err)
+	}
+}
+
+func TestAPIClientLimiterDeadlineMapsToRateLimited(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Every(10*time.Second), 1),
+	)
+
+	// Consume the single burst token.
+	if _, err := api.LookupEvent(context.Background(), "100300"); err != nil {
+		t.Fatalf("first LookupEvent() err = %v", err)
+	}
+
+	// Second request with a deadline shorter than the 10s limiter reservation
+	// must map to ErrRateLimited rather than an unknown error.
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := api.LookupEvent(ctx, "100301")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("limiter deadline err = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestAPIClientSingleFlightWaiterRespectsContextCancel(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-gate
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"200101","strEvent":"UFC 310 Alpha vs Beta"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := api.EventsSeason(context.Background(), "4443", "2025")
+		leaderDone <- err
+	}()
+	<-started
+
+	waiterCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := api.EventsSeason(waiterCtx, "4443", "2025")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiter err = %v, want context.DeadlineExceeded", err)
+	}
+
+	close(gate)
+	if leaderErr := <-leaderDone; leaderErr != nil {
+		t.Fatalf("leader failed after waiter canceled: %v", leaderErr)
+	}
+}

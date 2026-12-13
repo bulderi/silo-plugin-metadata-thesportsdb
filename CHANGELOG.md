@@ -21,17 +21,20 @@ First release.
 - Smart title normalization and strict match scoring for UFC, Boxing, MMA, and
   other sporting events (punctuation, hyphens, diacritics, Roman numerals,
   reversed fighter billing, year guards, and two-fighter verification).
-- High-resolution artwork mapping: event posters (`strPoster`), fanart
-  backdrops (`strFanart`, with optional `strThumb` fallback), transparent
-  league badges (`strLeagueBadge`) as movie logos, banners (`strBanner`),
-  thumbnails (`strThumb`), and YouTube video links (`strVideo`).
+- High-resolution artwork mapping: event posters (`strPoster`, with `strSquare`
+  fallback), fanart backdrops (`strFanart`, with optional `strThumb` fallback),
+  transparent league badges (`strLeagueBadge`) as movie logos, banners
+  (`strBanner`), thumbnails (`strThumb`), square event art (`strSquare`), and
+  YouTube video links (`strVideo`), all host-validated to `thesportsdb.com`.
 - Spoiler-free overviews (`strDescriptionEN`) by default with opt-in match
-  results (`strResult`).
+  results (`strResult`), venue/location taglines, and ISO 3166-1 alpha-2
+  country normalization.
 - Optional Series mode mapping leagues to series, years to seasons, and events
   to chronologically ordered episodes with `episode_labels: "air_date"`.
-- Conservative rate limiting, HTTP 429 `Retry-After` pauses mapped to gRPC
-  `RESOURCE_EXHAUSTED`, secret-safe error redaction, singleflight request
-  coalescing, and in-memory TTL caches.
+- Conservative Cloudflare-safe rate limiting, HTTP 429 `Retry-After` pauses
+  (waiting inline when request deadlines allow or mapping to gRPC
+  `RESOURCE_EXHAUSTED`), secret-safe error redaction, context-aware
+  singleflight request coalescing, and in-memory TTL caches.
 - Signed cross-platform releases (`linux/amd64`, `linux/arm64`, `darwin/arm64`,
   `freebsd/amd64`, `freebsd/arm64`) with Sigstore build provenance and an
   auto-generated `index.json` plugin catalog index.

@@ -271,4 +271,14 @@ func TestBuildSearchQueries(t *testing.T) {
 	if boxing[1].Query != "marcus vega vs ivan novak" || boxing[1].Season != "2025" {
 		t.Fatalf("boxing[1] = %+v, want sequel-stripped + season", boxing[1])
 	}
+
+	frac := buildSearchQueries("UFC 7.5: The Ultimate Ultimate", 1995)
+	if len(frac) < 2 || frac[0].Query != "Ultimate Ultimate" || frac[0].Season != "1995" || frac[1].Query != "UFC 7.5" || frac[1].Season != "1995" {
+		t.Fatalf("fractional queries = %+v, want cleaned subtitle then prefix", frac)
+	}
+
+	fracJapan := buildSearchQueries("UFC 15.5: Ultimate Japan 1", 1997)
+	if len(fracJapan) < 2 || fracJapan[0].Query != "Ultimate Japan" || fracJapan[0].Season != "1997" {
+		t.Fatalf("fractional Japan queries = %+v, want cleaned subtitle", fracJapan)
+	}
 }

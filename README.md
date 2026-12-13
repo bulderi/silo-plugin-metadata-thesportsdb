@@ -7,7 +7,7 @@ Works out of the box with **no API key required** using TheSportsDB's free publi
 ## What it adds
 
 - **Standalone sporting events as Movies.** Matches individual events via `Search` (`title` + `year`) when acting as a primary provider, or matches already-identified TMDB/IMDb sports movies from their folder and file names when placed below TMDB in a dedicated sports movie library.
-- **High-resolution event artwork.** Supplies event posters (`strPoster`), fanart backdrops (`strFanart`, with an optional 16:9 `strThumb` fallback), transparent league/promotion badges (`strLeagueBadge`) as movie logos, banners (`strBanner`), and thumbnails (`strThumb`) through both `GetMetadata` and Silo's `GetImages` artwork picker.
+- **High-resolution event artwork.** Supplies event posters (`strPoster`, with `strSquare` fallback), fanart backdrops (`strFanart`, with an optional 16:9 `strThumb` fallback), transparent league/promotion badges (`strLeagueBadge`) as movie logos, banners (`strBanner`), thumbnails (`strThumb`), and square event art (`strSquare`) through both `GetMetadata` and Silo's `GetImages` artwork picker.
 - **Spoiler-free descriptions by default.** Maps `strDescriptionEN` to `Overview` and keeps match outcomes (`strResult`) disabled unless explicitly turned on in plugin settings.
 - **Event context and videos.** Populates release dates, promotion studios (`strLeague`), sport genres, venue/city/country taglines, searchable keywords, and official YouTube links (`strVideo`).
 - **Smart title normalization.** Handles colons, periods, hyphens, diacritics, Roman rematch numerals (`II` → `2`), reversed fighter billing (`B vs A`), and scene filenames while skipping auxiliary files (prelims, weigh-ins, countdowns, press conferences) during filename-based matching.
@@ -29,7 +29,7 @@ Binaries are published for Linux amd64, Linux arm64, macOS arm64, FreeBSD amd64,
 ## Setup
 
 1. Open **Plugins > TheSportsDB Metadata** to optionally configure:
-   - **API v1 Key (optional):** Leave blank to use the free public key (`123`). Add a personal or Patreon API v1 key for faster rate limits (~90 req/min vs ~27 req/min) and complete season listings (`eventsseason.php` is capped at 15 events on key `123`).
+   - **API v1 Key (optional):** Leave blank to use the free public key (`123`). Add a personal or Patreon API v1 key for faster rate limits (~90 req/min vs ~14 req/min) and complete season listings (`eventsseason.php` is capped at 15 events on key `123`).
    - **Include match results in overview (spoilers):** Off by default. Enable only if you want `strResult` appended to overviews.
    - **Use league badge as movie logo:** On by default. Exposes transparent `strLeagueBadge` artwork as the movie logo.
    - **Fall back to event thumbnail as backdrop:** On by default. Uses 16:9 `strThumb` as a lower-priority backdrop when `strFanart` is missing.

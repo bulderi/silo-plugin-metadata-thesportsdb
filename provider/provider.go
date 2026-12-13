@@ -20,6 +20,7 @@ const (
 type Client struct {
 	api             *APIClient
 	externalToEvent *ttlCache[string, string]
+	userAgent       string
 
 	mu  sync.RWMutex
 	cfg Config
@@ -37,11 +38,11 @@ func WithAPIClient(api *APIClient) ClientOption {
 	}
 }
 
-// WithUserAgent sets the User-Agent header on the default APIClient.
+// WithUserAgent sets the User-Agent header sent on outbound API requests.
 func WithUserAgent(ua string) ClientOption {
 	return func(c *Client) {
-		if c.api != nil && strings.TrimSpace(ua) != "" {
-			c.api.userAgent = strings.TrimSpace(ua)
+		if trimmed := strings.TrimSpace(ua); trimmed != "" {
+			c.userAgent = trimmed
 		}
 	}
 }
@@ -63,6 +64,9 @@ func NewClient(opts ...ClientOption) *Client {
 		if opt != nil {
 			opt(c)
 		}
+	}
+	if c.userAgent != "" {
+		c.api.SetUserAgent(c.userAgent)
 	}
 	c.externalToEvent = newTTLCache[string, string](externalIDMapMaxSize, c.api.now)
 	c.api.SetAPIKey(c.cfg.EffectiveAPIKey())
@@ -209,6 +213,9 @@ func (c *Client) GetImages(ctx context.Context, req ImageRequest) ([]Image, erro
 		return leagueToImages(*league), nil
 	}
 
+	if itemType == "episode" && !cfg.EnableSeries {
+		return nil, nil
+	}
 	if itemType != "movie" && itemType != "episode" {
 		return nil, nil
 	}
@@ -305,18 +312,12 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 	out := make([]SearchResult, 0, len(matches))
 	for _, m := range matches {
 		id := strings.TrimSpace(m.IDLeague)
-		var aliases []TitleAlias
-		for _, alt := range strings.Split(m.StrLeagueAlternate, ",") {
-			alt = strings.TrimSpace(alt)
-			if alt != "" && !strings.EqualFold(alt, m.StrLeague) {
-				aliases = append(aliases, TitleAlias{Title: alt, Language: "en", Kind: "alternate"})
-			}
-		}
+		title := strings.TrimSpace(m.StrLeague)
 		out = append(out, SearchResult{
 			ProviderID:       id,
 			ProviderIDs:      map[string]string{capabilityID: id},
-			Title:            strings.TrimSpace(m.StrLeague),
-			TitleAliases:     aliases,
+			Title:            title,
+			TitleAliases:     alternateTitleAliases(m.StrLeagueAlternate, title),
 			TitleLanguage:    "en",
 			OriginalLanguage: "en",
 		})
@@ -371,7 +372,7 @@ func (c *Client) searchMovieEvents(ctx context.Context, title string, year int, 
 	queries := buildSearchQueries(title, year)
 	limit := maxSearchAttempts
 	if cfg.IsFreeKey() {
-		if _, isNumbered := extractNumberedPrefix(foldDiacritics(title)); isNumbered {
+		if np, isNumbered := extractNumberedPrefix(foldDiacritics(title)); isNumbered && !np.isFractional() {
 			limit = 2
 		}
 	}

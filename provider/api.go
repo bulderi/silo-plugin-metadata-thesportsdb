@@ -53,12 +53,12 @@ const (
 // APIClient performs paced, cached, secret-safe requests against TheSportsDB API v1.
 type APIClient struct {
 	baseURL       string
-	userAgent     string
 	httpClient    *http.Client
 	now           func() time.Time
 	maxInlineWait time.Duration
 
 	mu              sync.Mutex
+	userAgent       string
 	apiKey          string
 	limiter         *rate.Limiter
 	customLimiter   bool
@@ -94,15 +94,6 @@ func WithHTTPClient(hc *http.Client) APIOption {
 	return func(c *APIClient) {
 		if hc != nil {
 			c.httpClient = hc
-		}
-	}
-}
-
-// WithAPIUserAgent sets the User-Agent header sent to TheSportsDB.
-func WithAPIUserAgent(ua string) APIOption {
-	return func(c *APIClient) {
-		if trimmed := strings.TrimSpace(ua); trimmed != "" {
-			c.userAgent = trimmed
 		}
 	}
 }
@@ -191,14 +182,20 @@ func (c *APIClient) SetAPIKey(key string) {
 	c.leagueSeasons.Clear()
 }
 
+// SetUserAgent updates the User-Agent header sent on outbound requests.
+func (c *APIClient) SetUserAgent(ua string) {
+	trimmed := strings.TrimSpace(ua)
+	if trimmed == "" {
+		return
+	}
+	c.mu.Lock()
+	c.userAgent = trimmed
+	c.mu.Unlock()
+}
+
 // CachedEvent returns an event from the in-memory cache without making any HTTP call.
 func (c *APIClient) CachedEvent(eventID string) (*Event, bool) {
 	return c.eventsByID.Get(eventID)
-}
-
-// CachedSeasonEvents returns season events from the in-memory cache if present.
-func (c *APIClient) CachedSeasonEvents(leagueID, season string) ([]Event, bool) {
-	return c.seasonEvents.Get(leagueID + ":" + season)
 }
 
 // SearchEvents queries searchevents.php?e=<query>[&s=<season>].
@@ -213,7 +210,7 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 		return cloneEvents(cached), nil
 	}
 
-	events, err := c.searchFlight.Do(cacheKey, func() ([]Event, error) {
+	events, err := c.searchFlight.Do(ctx, cacheKey, func() ([]Event, error) {
 		if cached, ok := c.searchByKey.Get(cacheKey); ok {
 			return cached, nil
 		}
@@ -226,7 +223,7 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeEventList(body, "event")
+		parsed, err := decodeList[Event](body, "event")
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +247,7 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 		return cloneEvent(cached), nil
 	}
 
-	ev, err := c.eventFlight.Do(id, func() (*Event, error) {
+	ev, err := c.eventFlight.Do(ctx, id, func() (*Event, error) {
 		if cached, ok := c.eventsByID.Get(id); ok {
 			return cached, nil
 		}
@@ -260,7 +257,7 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 		if err != nil {
 			return nil, err
 		}
-		events, err := decodeEventList(body, "events")
+		events, err := decodeList[Event](body, "events")
 		if err != nil {
 			return nil, err
 		}
@@ -289,7 +286,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 		return cloneEvents(cached), nil
 	}
 
-	events, err := c.seasonFlight.Do(cacheKey, func() ([]Event, error) {
+	events, err := c.seasonFlight.Do(ctx, cacheKey, func() ([]Event, error) {
 		if cached, ok := c.seasonEvents.Get(cacheKey); ok {
 			return cached, nil
 		}
@@ -300,7 +297,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeEventList(body, "events")
+		parsed, err := decodeList[Event](body, "events")
 		if err != nil {
 			return nil, err
 		}
@@ -324,7 +321,7 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 		return cloneLeague(cached), nil
 	}
 
-	league, err := c.leagueFlight.Do(id, func() (*League, error) {
+	league, err := c.leagueFlight.Do(ctx, id, func() (*League, error) {
 		if cached, ok := c.leaguesByID.Get(id); ok {
 			return cached, nil
 		}
@@ -334,7 +331,7 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 		if err != nil {
 			return nil, err
 		}
-		leagues, err := decodeLeagueList(body)
+		leagues, err := decodeList[League](body, "leagues")
 		if err != nil {
 			return nil, err
 		}
@@ -362,7 +359,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 		return append([]SeasonEntry(nil), cached...), nil
 	}
 
-	seasons, err := c.seasonsFlight.Do(id, func() ([]SeasonEntry, error) {
+	seasons, err := c.seasonsFlight.Do(ctx, id, func() ([]SeasonEntry, error) {
 		if cached, ok := c.leagueSeasons.Get(id); ok {
 			return cached, nil
 		}
@@ -372,7 +369,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeSeasonList(body)
+		parsed, err := decodeList[SeasonEntry](body, "seasons")
 		if err != nil {
 			return nil, err
 		}
@@ -392,7 +389,7 @@ func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
 		return append([]LeagueSummary(nil), cached...), nil
 	}
 
-	leagues, err := c.allLeagueFlight.Do(key, func() ([]LeagueSummary, error) {
+	leagues, err := c.allLeagueFlight.Do(ctx, key, func() ([]LeagueSummary, error) {
 		if cached, ok := c.allLeagues.Get(key); ok {
 			return cached, nil
 		}
@@ -400,7 +397,7 @@ func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := decodeLeagueSummaries(body)
+		parsed, err := decodeList[LeagueSummary](body, "leagues")
 		if err != nil {
 			return nil, err
 		}
@@ -423,15 +420,17 @@ func (c *APIClient) cacheEvents(events []Event) {
 }
 
 func (c *APIClient) doGet(ctx context.Context, endpoint string, params url.Values) ([]byte, error) {
+	waitBudget := c.maxInlineWait
 	for attempt := 0; attempt < 2; attempt++ {
-		body, retryPause, err := c.doGetOnce(ctx, endpoint, params)
+		body, retryPause, err := c.doGetOnce(ctx, endpoint, params, &waitBudget)
 		if err == nil {
 			return body, nil
 		}
-		if attempt == 0 && retryPause > 0 && c.maxInlineWait > 0 && retryPause <= c.maxInlineWait {
+		if attempt == 0 && retryPause > 0 && retryPause <= waitBudget {
 			if waitErr := c.waitInline(ctx, retryPause); waitErr != nil {
 				return nil, waitErr
 			}
+			waitBudget -= retryPause
 			continue
 		}
 		return nil, err
@@ -439,41 +438,46 @@ func (c *APIClient) doGet(ctx context.Context, endpoint string, params url.Value
 	return nil, fmt.Errorf("%w: exhausted retries on %s", ErrRateLimited, endpoint)
 }
 
-func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.Values) ([]byte, time.Duration, error) {
+func (c *APIClient) waitIfPaused(ctx context.Context, waitBudget *time.Duration) error {
 	c.mu.Lock()
-	apiKey := c.apiKey
-	limiter := c.limiter
 	pauseUntil := c.pauseUntil
 	c.mu.Unlock()
 
 	if now := c.now(); !pauseUntil.IsZero() && now.Before(pauseUntil) {
 		remaining := pauseUntil.Sub(now)
-		if c.maxInlineWait > 0 && remaining <= c.maxInlineWait {
+		if *waitBudget > 0 && remaining <= *waitBudget {
 			if err := c.waitInline(ctx, remaining); err != nil {
-				return nil, 0, err
+				return err
 			}
-		} else {
-			return nil, 0, fmt.Errorf("%w: paused for %s", ErrRateLimited, remaining.Round(time.Second))
+			*waitBudget -= remaining
+			return nil
 		}
+		return fmt.Errorf("%w: paused for %s", ErrRateLimited, remaining.Round(time.Second))
 	}
+	return nil
+}
 
-	if err := limiter.Wait(ctx); err != nil {
+func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.Values, waitBudget *time.Duration) ([]byte, time.Duration, error) {
+	if err := c.waitIfPaused(ctx, waitBudget); err != nil {
 		return nil, 0, err
 	}
 
-	// Re-check pause after waiting on the limiter in case another request hit 429.
 	c.mu.Lock()
-	pauseUntil = c.pauseUntil
+	apiKey := c.apiKey
+	userAgent := c.userAgent
+	limiter := c.limiter
 	c.mu.Unlock()
-	if now := c.now(); !pauseUntil.IsZero() && now.Before(pauseUntil) {
-		remaining := pauseUntil.Sub(now)
-		if c.maxInlineWait > 0 && remaining <= c.maxInlineWait {
-			if err := c.waitInline(ctx, remaining); err != nil {
-				return nil, 0, err
-			}
-		} else {
-			return nil, 0, fmt.Errorf("%w: paused for %s", ErrRateLimited, remaining.Round(time.Second))
+
+	if err := limiter.Wait(ctx); err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, ctx.Err()
 		}
+		return nil, 0, fmt.Errorf("%w: %v", ErrRateLimited, err)
+	}
+
+	// Re-check pause after waiting on the limiter in case another request hit 429.
+	if err := c.waitIfPaused(ctx, waitBudget); err != nil {
+		return nil, 0, err
 	}
 
 	reqURL := c.baseURL + "/" + url.PathEscape(apiKey) + "/" + endpoint
@@ -486,13 +490,13 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 		return nil, 0, fmt.Errorf("%w: build %s request", ErrUnavailable, endpoint)
 	}
 	req.Header.Set("Accept", "application/json")
-	if c.userAgent != "" {
-		req.Header.Set("User-Agent", c.userAgent)
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
 	}
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
 		// Never expose the raw *url.Error URL because the API key lives in the path.
@@ -534,7 +538,7 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	limited := io.LimitReader(resp.Body, maxResponseBytes+1)
 	body, err := io.ReadAll(limited)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
 		return nil, 0, fmt.Errorf("%w: read %s response: %v", ErrUnavailable, endpoint, sanitizeHTTPError(err, apiKey))
@@ -620,7 +624,7 @@ func looksLikeInvalidKey(body []byte) bool {
 	return strings.Contains(lower, "invalid api key") || strings.Contains(lower, "invalid key")
 }
 
-func decodeEventList(body []byte, key string) ([]Event, error) {
+func decodeList[T any](body []byte, key string) ([]T, error) {
 	raw, ok, err := extractJSONField(body, key)
 	if err != nil {
 		return nil, err
@@ -628,56 +632,11 @@ func decodeEventList(body []byte, key string) ([]Event, error) {
 	if !ok || isNullOrStringMessage(raw) {
 		return nil, nil
 	}
-	var events []Event
-	if err := json.Unmarshal(raw, &events); err != nil {
+	var items []T
+	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnusableAnswer, key, err)
 	}
-	return events, nil
-}
-
-func decodeLeagueList(body []byte) ([]League, error) {
-	raw, ok, err := extractJSONField(body, "leagues")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || isNullOrStringMessage(raw) {
-		return nil, nil
-	}
-	var leagues []League
-	if err := json.Unmarshal(raw, &leagues); err != nil {
-		return nil, fmt.Errorf("%w: decode leagues: %v", ErrUnusableAnswer, err)
-	}
-	return leagues, nil
-}
-
-func decodeLeagueSummaries(body []byte) ([]LeagueSummary, error) {
-	raw, ok, err := extractJSONField(body, "leagues")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || isNullOrStringMessage(raw) {
-		return nil, nil
-	}
-	var leagues []LeagueSummary
-	if err := json.Unmarshal(raw, &leagues); err != nil {
-		return nil, fmt.Errorf("%w: decode all leagues: %v", ErrUnusableAnswer, err)
-	}
-	return leagues, nil
-}
-
-func decodeSeasonList(body []byte) ([]SeasonEntry, error) {
-	raw, ok, err := extractJSONField(body, "seasons")
-	if err != nil {
-		return nil, err
-	}
-	if !ok || isNullOrStringMessage(raw) {
-		return nil, nil
-	}
-	var seasons []SeasonEntry
-	if err := json.Unmarshal(raw, &seasons); err != nil {
-		return nil, fmt.Errorf("%w: decode seasons: %v", ErrUnusableAnswer, err)
-	}
-	return seasons, nil
+	return items, nil
 }
 
 func extractJSONField(body []byte, key string) (json.RawMessage, bool, error) {

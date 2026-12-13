@@ -212,12 +212,11 @@ func (s *metadataServer) GetPersonDetail(context.Context, *pluginv1.GetPersonDet
 	return &pluginv1.GetPersonDetailResponse{}, nil
 }
 
-// ResolveImageURL echoes valid remote HTTPS URLs unchanged; TheSportsDB
-// artwork URLs are directly fetchable by Silo.
+// ResolveImageURL validates and echoes remote HTTPS artwork URLs hosted by
+// TheSportsDB; non-TheSportsDB or local paths return empty.
 func (s *metadataServer) ResolveImageURL(_ context.Context, req *pluginv1.ResolveImageURLRequest) (*pluginv1.ResolveImageURLResponse, error) {
-	raw := strings.TrimSpace(req.GetPath())
-	if strings.HasPrefix(raw, "https://") {
-		return &pluginv1.ResolveImageURLResponse{Url: raw}, nil
+	if resolved := provider.SanitizeArtworkURL(req.GetPath()); resolved != "" {
+		return &pluginv1.ResolveImageURLResponse{Url: resolved}, nil
 	}
 	return &pluginv1.ResolveImageURLResponse{}, nil
 }
@@ -225,15 +224,17 @@ func (s *metadataServer) ResolveImageURL(_ context.Context, req *pluginv1.Resolv
 func (s *metadataServer) ResolveImageURLs(_ context.Context, req *pluginv1.ResolveImageURLsRequest) (*pluginv1.ResolveImageURLsResponse, error) {
 	resolved := make(map[string]string, len(req.GetPaths()))
 	for _, raw := range req.GetPaths() {
-		trimmed := strings.TrimSpace(raw)
-		if strings.HasPrefix(trimmed, "https://") {
-			resolved[raw] = trimmed
+		if u := provider.SanitizeArtworkURL(raw); u != "" {
+			resolved[raw] = u
 		}
 	}
 	return &pluginv1.ResolveImageURLsResponse{Urls: resolved}, nil
 }
 
 func lookupStatus(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return status.FromContextError(err).Err()
+	}
 	var code codes.Code
 	switch {
 	case errors.Is(err, provider.ErrRateLimited):

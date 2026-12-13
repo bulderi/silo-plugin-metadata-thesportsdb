@@ -46,6 +46,7 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 				StrCity:           "Las Vegas, Nevada",
 				StrCountry:        "United States",
 				StrPoster:         "http://r2.thesportsdb.com/images/media/event/poster/ufc300.jpg",
+				StrSquare:         "https://r2.thesportsdb.com/images/media/event/square/ufc300.jpg",
 				StrFanart:         "https://r2.thesportsdb.com/images/media/event/fanart/ufc300.jpg",
 				StrBanner:         "https://r2.thesportsdb.com/images/media/event/banner/ufc300.jpg",
 				StrThumb:          "https://r2.thesportsdb.com/images/media/event/thumb/ufc300.jpg",
@@ -259,8 +260,8 @@ func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing
 	if err != nil {
 		t.Fatalf("GetImages() error = %v", err)
 	}
-	if len(images) != 6 {
-		t.Fatalf("GetImages() count = %d, want 6 (poster, fanart backdrop, thumb backdrop, logo, banner, thumb)", len(images))
+	if len(images) != 7 {
+		t.Fatalf("GetImages() count = %d, want 7 (poster, fanart backdrop, thumb backdrop, logo, banner, thumb, square thumb)", len(images))
 	}
 	if got := fake.hits.Load(); got != 1 {
 		t.Fatalf("total HTTP calls for Search+GetMetadata+GetImages = %d, want 1", got)
@@ -447,8 +448,34 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 	if sMeta, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "4443", ItemType: "series"}); err != nil || sMeta != nil {
 		t.Fatalf("disabled series GetMetadata = (%+v, %v)", sMeta, err)
 	}
+	if epImgs, err := client.GetImages(ctx, ImageRequest{ProviderID: "100300", ItemType: "episode"}); err != nil || len(epImgs) != 0 {
+		t.Fatalf("disabled series GetImages(episode) = (%+v, %v)", epImgs, err)
+	}
 	if fake.hits.Load() != hitsBefore {
 		t.Fatalf("disabled series mode made HTTP calls")
+	}
+}
+
+func TestSquareArtworkFallbackAndHostValidation(t *testing.T) {
+	t.Parallel()
+
+	ev := Event{
+		IDEvent:   "100600",
+		StrEvent:  "UFC 320 Alpha vs Beta",
+		StrSquare: "https://r2.thesportsdb.com/images/media/event/square/ufc320.jpg",
+		StrFanart: "https://untrusted.example/fanart.jpg",
+		StrThumb:  "https://user:pass@r2.thesportsdb.com/thumb.jpg",
+	}
+	meta := eventToMetadataResult(ev, DefaultConfig())
+	if meta == nil || meta.PosterURL != ev.StrSquare {
+		t.Fatalf("PosterURL = %q, want StrSquare fallback %q", meta.PosterURL, ev.StrSquare)
+	}
+	if meta.BackdropURL != "" {
+		t.Fatalf("BackdropURL = %q, want empty for non-TheSportsDB/userinfo URLs", meta.BackdropURL)
+	}
+	imgs := eventToImages(ev, DefaultConfig())
+	if len(imgs) != 2 || imgs[0].Kind != "poster" || imgs[1].Kind != "thumb" {
+		t.Fatalf("eventToImages() = %+v, want square poster fallback + square thumb only", imgs)
 	}
 }
 

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -113,15 +114,20 @@ type flightCall[V any] struct {
 	err  error
 }
 
-func (g *singleFlight[V]) Do(key string, fn func() (V, error)) (V, error) {
+func (g *singleFlight[V]) Do(ctx context.Context, key string, fn func() (V, error)) (V, error) {
 	g.mu.Lock()
 	if g.calls == nil {
 		g.calls = make(map[string]*flightCall[V])
 	}
 	if existing, ok := g.calls[key]; ok {
 		g.mu.Unlock()
-		<-existing.done
-		return existing.val, existing.err
+		select {
+		case <-existing.done:
+			return existing.val, existing.err
+		case <-ctx.Done():
+			var zero V
+			return zero, ctx.Err()
+		}
 	}
 	call := &flightCall[V]{done: make(chan struct{})}
 	g.calls[key] = call
