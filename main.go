@@ -10,6 +10,7 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"math"
 	"strings"
 
 	"google.golang.org/grpc/codes"
@@ -64,7 +65,7 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 			TitleAliases:     protoAliases(r.TitleAliases),
 			TitleLanguage:    r.TitleLanguage,
 			OriginalLanguage: r.OriginalLanguage,
-			Year:             int32(r.Year),
+			Year:             clampInt32(r.Year),
 			ImageUrl:         r.ImageURL,
 			Overview:         r.Overview,
 			ProviderIds:      ids,
@@ -153,7 +154,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 		records = append(records, &pluginv1.SeasonRecord{
 			ProviderId:   season.ProviderID,
 			ProviderIds:  ids,
-			SeasonNumber: int32(season.SeasonNumber),
+			SeasonNumber: clampInt32(season.SeasonNumber),
 			Title:        season.Title,
 			AirDate:      season.AirDate,
 		})
@@ -183,8 +184,8 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 		records = append(records, &pluginv1.EpisodeRecord{
 			ProviderId:       ep.ProviderID,
 			ProviderIds:      ids,
-			SeasonNumber:     int32(ep.SeasonNumber),
-			EpisodeNumber:    int32(ep.EpisodeNumber),
+			SeasonNumber:     clampInt32(ep.SeasonNumber),
+			EpisodeNumber:    clampInt32(ep.EpisodeNumber),
 			Title:            ep.Title,
 			TitleLanguage:    ep.TitleLanguage,
 			Overview:         ep.Overview,
@@ -322,10 +323,10 @@ func metadataItemFromResult(result *provider.Result) (*pluginv1.MetadataItem, er
 		Overview:         result.Overview,
 		OverviewLanguage: result.OverviewLanguage,
 		Tagline:          result.Tagline,
-		Year:             int32(result.Year),
+		Year:             clampInt32(result.Year),
 		ReleaseDate:      result.ReleaseDate,
 		FirstAirDate:     result.FirstAirDate,
-		SeasonCount:      int32(result.SeasonCount),
+		SeasonCount:      clampInt32(result.SeasonCount),
 		Genres:           result.Genres,
 		Studios:          result.Studios,
 		Countries:        result.Countries,
@@ -369,6 +370,16 @@ func protoAliases(aliases []provider.TitleAlias) []*pluginv1.TitleAlias {
 		})
 	}
 	return out
+}
+
+func clampInt32(v int) int32 {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int32(v)
 }
 
 func stringStruct(value map[string]string) (*structpb.Struct, error) {

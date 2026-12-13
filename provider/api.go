@@ -414,7 +414,7 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
 		}
-		return nil, 0, fmt.Errorf("%w: %v", ErrRateLimited, err)
+		return nil, 0, fmt.Errorf("%w: %w", ErrRateLimited, err)
 	}
 
 	// Re-check pause after waiting on the limiter in case another request hit 429.
@@ -573,7 +573,7 @@ func decodeList[T any](body []byte, key string) ([]T, error) {
 	}
 	var items []T
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %v", ErrUnusableAnswer, key, err)
+		return nil, fmt.Errorf("%w: decode %s: %w", ErrUnusableAnswer, key, err)
 	}
 	return items, nil
 }
@@ -581,7 +581,7 @@ func decodeList[T any](body []byte, key string) ([]T, error) {
 func extractJSONField(body []byte, key string) (json.RawMessage, bool, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, false, fmt.Errorf("%w: invalid json: %v", ErrUnusableAnswer, err)
+		return nil, false, fmt.Errorf("%w: invalid json: %w", ErrUnusableAnswer, err)
 	}
 	if msgRaw, hasMsg := envelope["message"]; hasMsg && looksLikeInvalidKey(msgRaw) {
 		return nil, false, fmt.Errorf("%w: upstream reported invalid api key", ErrKeyRejected)
