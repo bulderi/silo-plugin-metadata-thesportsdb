@@ -22,6 +22,10 @@ type numberedPrefix struct {
 	Number    string
 }
 
+func (n numberedPrefix) isFractional() bool {
+	return strings.Contains(n.Number, ".")
+}
+
 type eventSearchQuery struct {
 	Query  string
 	Season string
@@ -34,27 +38,28 @@ var (
 	vsSeparatorRe    = regexp.MustCompile(`(?i)(?:^|[\s._-])(?:vs\.?|v\.|versus)(?:$|[\s._-])`)
 
 	// Ordered longest-first so "UFC Fight Night 293" matches before "UFC 293".
+	// Supports fractional special-event numbers like "UFC 7.5" or "UFC 17.5".
 	numberedPromotionPatterns = []struct {
 		promo   string
 		display string
 		re      *regexp.Regexp
 	}{
-		{"ufc_fn", "UFC Fight Night", regexp.MustCompile(`(?i)\bufc\s+fight\s+night\s+(\d+)\b`)},
-		{"ufc_espn", "UFC on ESPN", regexp.MustCompile(`(?i)\bufc\s+on\s+espn\s+(\d+)\b`)},
-		{"ufc_abc", "UFC on ABC", regexp.MustCompile(`(?i)\bufc\s+on\s+abc\s+(\d+)\b`)},
-		{"ufc_fox", "UFC on FOX", regexp.MustCompile(`(?i)\bufc\s+on\s+fox\s+(\d+)\b`)},
-		{"ufc_freedom", "UFC Freedom", regexp.MustCompile(`(?i)\bufc\s+freedom\s+(\d+)\b`)},
-		{"ufc", "UFC", regexp.MustCompile(`(?i)\bufc\s+(\d+)\b`)},
-		{"one_fn", "ONE Fight Night", regexp.MustCompile(`(?i)\bone\s+fight\s+night\s+(\d+)\b`)},
-		{"one_friday", "ONE Friday Fights", regexp.MustCompile(`(?i)\bone\s+friday\s+fights\s+(\d+)\b`)},
-		{"one", "ONE", regexp.MustCompile(`(?i)\bone\s+(\d+)\b`)},
-		{"bellator", "Bellator", regexp.MustCompile(`(?i)\bbellator\s+(\d+)\b`)},
-		{"bkfc", "BKFC", regexp.MustCompile(`(?i)\bbkfc\s+(\d+)\b`)},
-		{"cw", "Cage Warriors", regexp.MustCompile(`(?i)\bcage\s+warriors\s+(\d+)\b`)},
-		{"ksw", "KSW", regexp.MustCompile(`(?i)\bksw\s+(\d+)\b`)},
-		{"rizin", "RIZIN", regexp.MustCompile(`(?i)\brizin\s+(\d+)\b`)},
-		{"oktagon", "OKTAGON", regexp.MustCompile(`(?i)\boktagon\s+(\d+)\b`)},
-		{"pfl", "PFL", regexp.MustCompile(`(?i)\bpfl\s+(\d+)\b`)},
+		{"ufc_fn", "UFC Fight Night", regexp.MustCompile(`(?i)\bufc\s+fight\s+night\s+(\d+(?:\.\d)?)\b`)},
+		{"ufc_espn", "UFC on ESPN", regexp.MustCompile(`(?i)\bufc\s+on\s+espn\s+(\d+(?:\.\d)?)\b`)},
+		{"ufc_abc", "UFC on ABC", regexp.MustCompile(`(?i)\bufc\s+on\s+abc\s+(\d+(?:\.\d)?)\b`)},
+		{"ufc_fox", "UFC on FOX", regexp.MustCompile(`(?i)\bufc\s+on\s+fox\s+(\d+(?:\.\d)?)\b`)},
+		{"ufc_freedom", "UFC Freedom", regexp.MustCompile(`(?i)\bufc\s+freedom\s+(\d+(?:\.\d)?)\b`)},
+		{"ufc", "UFC", regexp.MustCompile(`(?i)\bufc\s+(\d+(?:\.\d)?)\b`)},
+		{"one_fn", "ONE Fight Night", regexp.MustCompile(`(?i)\bone\s+fight\s+night\s+(\d+(?:\.\d)?)\b`)},
+		{"one_friday", "ONE Friday Fights", regexp.MustCompile(`(?i)\bone\s+friday\s+fights\s+(\d+(?:\.\d)?)\b`)},
+		{"one", "ONE", regexp.MustCompile(`(?i)\bone\s+(\d+(?:\.\d)?)\b`)},
+		{"bellator", "Bellator", regexp.MustCompile(`(?i)\bbellator\s+(\d+(?:\.\d)?)\b`)},
+		{"bkfc", "BKFC", regexp.MustCompile(`(?i)\bbkfc\s+(\d+(?:\.\d)?)\b`)},
+		{"cw", "Cage Warriors", regexp.MustCompile(`(?i)\bcage\s+warriors\s+(\d+(?:\.\d)?)\b`)},
+		{"ksw", "KSW", regexp.MustCompile(`(?i)\bksw\s+(\d+(?:\.\d)?)\b`)},
+		{"rizin", "RIZIN", regexp.MustCompile(`(?i)\brizin\s+(\d+(?:\.\d)?)\b`)},
+		{"oktagon", "OKTAGON", regexp.MustCompile(`(?i)\boktagon\s+(\d+(?:\.\d)?)\b`)},
+		{"pfl", "PFL", regexp.MustCompile(`(?i)\bpfl\s+(\d+(?:\.\d)?)\b`)},
 	}
 
 	auxiliaryEventRe = regexp.MustCompile(
@@ -167,16 +172,19 @@ func foldDiacritics(s string) string {
 }
 
 // cleanSearchText normalizes punctuation for TheSportsDB queries while keeping
-// readable casing and words.
+// readable casing, words, and fractional event numbers like "7.5".
 func cleanSearchText(s string) string {
 	s = bracketTagRe.ReplaceAllString(s, " ")
 	s = vsSeparatorRe.ReplaceAllString(s, " vs ")
+	runes := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
-	for _, r := range s {
+	for i, r := range runes {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsDigit(r):
 			b.WriteRune(r)
+		case r == '.' && isFractionalNumberDot(runes, i):
+			b.WriteRune('.')
 		case r == '\'' || r == '’':
 			// Keep contractions/Irish names like O'Malley intact.
 			b.WriteRune('\'')
@@ -185,6 +193,29 @@ func cleanSearchText(s string) string {
 		}
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// isFractionalNumberDot reports whether runes[i] == '.' sits inside a
+// fractional event number such as "7.5" or "17.5" (1-3 digits, dot, 1 digit,
+// not followed by another digit so scene years like "300.2024" stay split).
+func isFractionalNumberDot(runes []rune, i int) bool {
+	if i <= 0 || i+1 >= len(runes) {
+		return false
+	}
+	if !unicode.IsDigit(runes[i-1]) || !unicode.IsDigit(runes[i+1]) {
+		return false
+	}
+	if i+2 < len(runes) && unicode.IsDigit(runes[i+2]) {
+		return false
+	}
+	leftDigits := 0
+	for j := i - 1; j >= 0 && unicode.IsDigit(runes[j]); j-- {
+		leftDigits++
+		if leftDigits > 3 {
+			return false
+		}
+	}
+	return leftDigits >= 1
 }
 
 // normalizeComparable returns a lowercase, diacritic-folded, punctuation-free
@@ -218,8 +249,8 @@ func replaceTrailingRoman(s string) string {
 	}
 }
 
-// extractNumberedPrefix detects numbered fight/event identifiers like "UFC 334"
-// or "UFC Fight Night 293".
+// extractNumberedPrefix detects numbered fight/event identifiers like "UFC 334",
+// "UFC Fight Night 293", or fractional specials like "UFC 17.5".
 func extractNumberedPrefix(title string) (numberedPrefix, bool) {
 	cleaned := cleanSearchText(foldDiacritics(title))
 	for _, p := range numberedPromotionPatterns {
@@ -232,6 +263,17 @@ func extractNumberedPrefix(title string) (numberedPrefix, bool) {
 		}
 	}
 	return numberedPrefix{}, false
+}
+
+// stripNumberedPrefix removes a leading promotion+number prefix from title,
+// returning the remaining subtitle (e.g. "UFC 17.5 Ultimate Brazil" -> "Ultimate Brazil").
+func stripNumberedPrefix(title string, np numberedPrefix) string {
+	lowerTitle := strings.ToLower(strings.TrimSpace(title))
+	lowerPrefix := strings.ToLower(strings.TrimSpace(np.Prefix))
+	if strings.HasPrefix(lowerTitle, lowerPrefix+" ") {
+		return strings.TrimSpace(title[len(np.Prefix):])
+	}
+	return ""
 }
 
 // splitMatchup extracts the two sides and optional sequel digit ("2", "3") from
@@ -327,6 +369,16 @@ func buildSearchQueries(title string, year int) []eventSearchQuery {
 	}
 
 	if np, ok := extractNumberedPrefix(folded); ok {
+		if np.isFractional() {
+			// TheSportsDB omits ".5" numbers on classic UFC specials (e.g.
+			// "UFC 17.5: Ultimate Brazil" is stored as "UFC Ultimate Brazil").
+			if sub := stripNumberedPrefix(foldedArabic, np); sub != "" {
+				if season != "" {
+					add(sub, season)
+				}
+				add(sub, "")
+			}
+		}
 		// Numbered promotion events (UFC 334, UFC Fight Night 293, etc.) resolve
 		// in a single call by prefix even when fighter punctuation differs.
 		if season != "" {

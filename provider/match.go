@@ -178,8 +178,17 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 	}
 
 	// If query had a numbered prefix (e.g. "UFC 334") that the candidate lacks
-	// entirely, reject it so random UFC events cannot match.
+	// entirely, normally reject it so random events cannot match. Fractional
+	// specials (e.g. "UFC 7.5: The Ultimate Ultimate" -> "Ultimate Ultimate 1995",
+	// "UFC 17.5: Ultimate Brazil" -> "UFC Ultimate Brazil") are omitted on
+	// TheSportsDB, so allow an exact-year subtitle match when the candidate has
+	// no conflicting event number.
 	if qHasPrefix {
+		if qPrefix.isFractional() && !eHasPrefix && queryYear > 0 && evYear == queryYear {
+			if score, ok := scoreFractionalSubtitleMatch(qComp, qPrefix, eComp, queryYear); ok {
+				return score, true
+			}
+		}
 		return 0, false
 	}
 
@@ -194,6 +203,44 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 		return 0, false
 	}
 	return clampScore(sim + yearBonus), true
+}
+
+func scoreFractionalSubtitleMatch(qComp string, qPrefix numberedPrefix, eComp string, year int) (float64, bool) {
+	sub := stripNumberedPrefix(qComp, qPrefix)
+	if sub == "" {
+		return 0, false
+	}
+	yearToken := strconv.Itoa(year)
+	promoWords := strings.Fields(strings.ToLower(strings.TrimSuffix(qPrefix.Prefix, " "+qPrefix.Number)))
+
+	cleanSub := stripTokens(sub, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
+	cleanCand := stripTokens(eComp, append([]string{yearToken, "1", "2", "3"}, promoWords...)...)
+	if cleanSub == "" || cleanCand == "" {
+		return 0, false
+	}
+	sim := tokenSimilarity(cleanSub, cleanCand)
+	if sim < 0.75 {
+		return 0, false
+	}
+	return clampScore(0.85 + 0.10*sim), true
+}
+
+func stripTokens(s string, drop ...string) string {
+	dropSet := make(map[string]struct{}, len(drop))
+	for _, d := range drop {
+		if d != "" {
+			dropSet[d] = struct{}{}
+		}
+	}
+	fields := strings.Fields(s)
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if _, skip := dropSet[f]; skip {
+			continue
+		}
+		out = append(out, f)
+	}
+	return strings.Join(out, " ")
 }
 
 // matchupSidesOverlap checks whether both sides of query ("A vs B") match the
