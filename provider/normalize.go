@@ -505,7 +505,7 @@ func parseEventFromFilePath(filePath string) (title string, year int, ok bool) {
 	dir := filepath.Base(filepath.Dir(cleanedPath))
 
 	// Never auto-claim the main event ID for prelims, countdowns, weigh-ins, etc.
-	if auxiliaryEventRe.MatchString(cleanSearchText(stem)) || auxiliaryEventRe.MatchString(cleanSearchText(dir)) {
+	if isAuxiliaryEvent(stem) || isAuxiliaryEvent(dir) {
 		return "", 0, false
 	}
 
@@ -521,9 +521,15 @@ func parseEventFromFilePath(filePath string) (title string, year int, ok bool) {
 	case !dirUsable && fileUsable:
 		return fileTitle, firstNonZeroYear(fileYear, dirYear), true
 	case dirUsable && fileUsable:
-		// Prefer the parent directory when it carries an explicit (YYYY) or is
-		// cleanly space-separated rather than a dot-separated scene name.
-		if dirYear > 0 || !looksLikeSceneName(dir) {
+		// If the parent directory looks like a custom library folder (no year
+		// and no numbered/matchup event pattern) while the filename carries a
+		// year or event pattern, prefer the filename.
+		if dirYear == 0 && !looksLikeEventTitle(dirTitle) && (fileYear > 0 || looksLikeEventTitle(fileTitle)) {
+			return fileTitle, fileYear, true
+		}
+		// Otherwise prefer a human-readable event folder over a dot-separated
+		// scene filename (or a dated folder when the filename has no year).
+		if !looksLikeSceneName(dir) || (dirYear > 0 && fileYear == 0) {
 			return dirTitle, firstNonZeroYear(dirYear, fileYear), true
 		}
 		return fileTitle, firstNonZeroYear(fileYear, dirYear), true
@@ -574,6 +580,18 @@ func parsePathSegment(segment string) (string, int) {
 
 	cleaned := cleanSearchText(s)
 	return cleaned, year
+}
+
+func isAuxiliaryEvent(s string) bool {
+	return auxiliaryEventRe.MatchString(cleanSearchText(s))
+}
+
+func looksLikeEventTitle(title string) bool {
+	if _, ok := extractNumberedPrefix(title); ok {
+		return true
+	}
+	_, hasVS := splitMatchup(title)
+	return hasVS
 }
 
 func looksLikeSceneName(segment string) bool {

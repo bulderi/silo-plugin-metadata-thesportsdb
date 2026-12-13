@@ -87,6 +87,9 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 	if qComp == "" || eComp == "" {
 		return 0, false
 	}
+	if isAuxiliaryEvent(queryTitle) && !isAuxiliaryEvent(ev.StrEvent) {
+		return 0, false
+	}
 
 	evYear := eventYear(ev)
 	yearBonus := 0.0

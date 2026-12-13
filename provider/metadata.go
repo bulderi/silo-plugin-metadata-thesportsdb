@@ -8,37 +8,43 @@ import (
 	"time"
 )
 
-const capabilityID = "thesportsdb"
+// CapabilityID is the Silo metadata provider capability identifier.
+const CapabilityID = "thesportsdb"
+
+func firstArtworkURL(candidates ...string) string {
+	for _, raw := range candidates {
+		if u := SanitizeArtworkURL(raw); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func eventTitleAliases(alt, primaryTitle string) []TitleAlias {
+	if alt == "" || strings.EqualFold(alt, primaryTitle) {
+		return nil
+	}
+	return []TitleAlias{{
+		Title:    alt,
+		Language: "en",
+		Kind:     "alternate",
+	}}
+}
 
 func eventToSearchResult(ev Event) SearchResult {
 	id := strings.TrimSpace(ev.IDEvent)
 	title := strings.TrimSpace(ev.StrEvent)
 	alt := strings.TrimSpace(ev.StrEventAlternate)
-	var aliases []TitleAlias
-	if alt != "" && !strings.EqualFold(alt, title) {
-		aliases = append(aliases, TitleAlias{
-			Title:    alt,
-			Language: "en",
-			Kind:     "alternate",
-		})
-	}
-	img := SanitizeArtworkURL(ev.StrPoster)
-	if img == "" {
-		img = SanitizeArtworkURL(ev.StrSquare)
-	}
-	if img == "" {
-		img = SanitizeArtworkURL(ev.StrThumb)
-	}
 	return SearchResult{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{capabilityID: id},
+		ProviderIDs:      map[string]string{CapabilityID: id},
 		Title:            title,
 		OriginalTitle:    alt,
-		TitleAliases:     aliases,
+		TitleAliases:     eventTitleAliases(alt, title),
 		TitleLanguage:    "en",
 		OriginalLanguage: "en",
 		Year:             eventYear(ev),
-		ImageURL:         img,
+		ImageURL:         firstArtworkURL(ev.StrPoster, ev.StrSquare, ev.StrThumb),
 		Overview:         cleanText(ev.StrDescriptionEN),
 	}
 }
@@ -56,20 +62,8 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 		overviewLang = "en"
 	}
 
-	var aliases []TitleAlias
 	alt := strings.TrimSpace(ev.StrEventAlternate)
-	if alt != "" && !strings.EqualFold(alt, title) {
-		aliases = append(aliases, TitleAlias{
-			Title:    alt,
-			Language: "en",
-			Kind:     "alternate",
-		})
-	}
-
-	poster := SanitizeArtworkURL(ev.StrPoster)
-	if poster == "" {
-		poster = SanitizeArtworkURL(ev.StrSquare)
-	}
+	poster := firstArtworkURL(ev.StrPoster, ev.StrSquare)
 
 	backdrop := SanitizeArtworkURL(ev.StrFanart)
 	if backdrop == "" && cfg.UseThumbAsBackdropFallback {
@@ -98,11 +92,11 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 
 	return &Result{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{capabilityID: id},
+		ProviderIDs:      map[string]string{CapabilityID: id},
 		ItemType:         "movie",
 		Title:            title,
 		OriginalTitle:    alt,
-		TitleAliases:     aliases,
+		TitleAliases:     eventTitleAliases(alt, title),
 		TitleLanguage:    "en",
 		Overview:         overview,
 		OverviewLanguage: overviewLang,
@@ -187,20 +181,15 @@ func leagueToSearchResult(l League) (SearchResult, bool) {
 	if id == "" || title == "" {
 		return SearchResult{}, false
 	}
-	year := leagueFormedYear(l)
-	poster := SanitizeArtworkURL(l.StrPoster)
-	if poster == "" {
-		poster = SanitizeArtworkURL(l.StrBadge)
-	}
 	return SearchResult{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{capabilityID: id},
+		ProviderIDs:      map[string]string{CapabilityID: id},
 		Title:            title,
 		TitleAliases:     alternateTitleAliases(l.StrLeagueAlternate, title),
 		TitleLanguage:    "en",
 		OriginalLanguage: "en",
-		Year:             year,
-		ImageURL:         poster,
+		Year:             leagueFormedYear(l),
+		ImageURL:         firstArtworkURL(l.StrPoster, l.StrBadge),
 		Overview:         cleanText(l.StrDescriptionEN),
 	}, true
 }
@@ -235,15 +224,6 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 	year := leagueFormedYear(l)
 	firstAir := validISODate(l.DateFirstEvent)
 
-	poster := SanitizeArtworkURL(l.StrPoster)
-	if poster == "" {
-		poster = SanitizeArtworkURL(l.StrBadge)
-	}
-	logo := SanitizeArtworkURL(l.StrLogo)
-	if logo == "" {
-		logo = SanitizeArtworkURL(l.StrBadge)
-	}
-
 	var countries []string
 	if code := normalizeCountryCode(l.StrCountry); code != "" {
 		countries = []string{code}
@@ -251,7 +231,7 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 
 	return &Result{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{capabilityID: id},
+		ProviderIDs:      map[string]string{CapabilityID: id},
 		ItemType:         "series",
 		Title:            title,
 		TitleAliases:     aliases,
@@ -266,9 +246,9 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		Countries:        countries,
 		OriginalLanguage: "en",
 		EpisodeLabels:    "air_date",
-		PosterURL:        poster,
+		PosterURL:        firstArtworkURL(l.StrPoster, l.StrBadge),
 		BackdropURL:      SanitizeArtworkURL(l.StrFanart1),
-		LogoURL:          logo,
+		LogoURL:          firstArtworkURL(l.StrLogo, l.StrBadge),
 	}
 }
 
@@ -337,13 +317,6 @@ func eventsToEpisodes(seasonNumber int, events []Event, cfg Config) []EpisodeRes
 		if overview != "" {
 			overviewLang = "en"
 		}
-		still := SanitizeArtworkURL(ev.StrThumb)
-		if still == "" {
-			still = SanitizeArtworkURL(ev.StrFanart)
-		}
-		if still == "" {
-			still = SanitizeArtworkURL(ev.StrPoster)
-		}
 		out = append(out, EpisodeResult{
 			ProviderID:       strings.TrimSpace(ev.IDEvent),
 			SeasonNumber:     seasonNumber,
@@ -353,7 +326,7 @@ func eventsToEpisodes(seasonNumber int, events []Event, cfg Config) []EpisodeRes
 			Overview:         overview,
 			OverviewLanguage: overviewLang,
 			AirDate:          eventReleaseDate(ev),
-			StillURL:         still,
+			StillURL:         firstArtworkURL(ev.StrThumb, ev.StrFanart, ev.StrPoster),
 		})
 	}
 	return out
@@ -433,81 +406,119 @@ func sportGenres(sport string) []string {
 }
 
 var countryNameToISO2 = map[string]string{
-	"united states":        "US",
-	"usa":                  "US",
-	"united kingdom":       "GB",
-	"england":              "GB",
-	"scotland":             "GB",
-	"wales":                "GB",
-	"northern ireland":     "GB",
-	"canada":               "CA",
-	"brazil":               "BR",
-	"australia":            "AU",
-	"new zealand":          "NZ",
-	"saudi arabia":         "SA",
-	"united arab emirates": "AE",
-	"uae":                  "AE",
-	"qatar":                "QA",
-	"bahrain":              "BH",
-	"france":               "FR",
-	"germany":              "DE",
-	"ireland":              "IE",
-	"japan":                "JP",
-	"china":                "CN",
-	"singapore":            "SG",
-	"south korea":          "KR",
-	"mexico":               "MX",
-	"netherlands":          "NL",
-	"poland":               "PL",
-	"sweden":               "SE",
-	"denmark":              "DK",
-	"norway":               "NO",
-	"finland":              "FI",
-	"spain":                "ES",
-	"italy":                "IT",
-	"portugal":             "PT",
-	"belgium":              "BE",
-	"switzerland":          "CH",
-	"austria":              "AT",
-	"czech republic":       "CZ",
-	"czechia":              "CZ",
-	"russia":               "RU",
-	"ukraine":              "UA",
-	"kazakhstan":           "KZ",
-	"azerbaijan":           "AZ",
-	"south africa":         "ZA",
-	"argentina":            "AR",
-	"chile":                "CL",
-	"colombia":             "CO",
-	"uruguay":              "UY",
-	"thailand":             "TH",
-	"philippines":          "PH",
-	"macau":                "MO",
-	"macao":                "MO",
-	"hong kong":            "HK",
-	"monaco":               "MC",
-	"croatia":              "HR",
-	"serbia":               "RS",
-	"turkey":               "TR",
-	"india":                "IN",
-	"indonesia":            "ID",
-	"malaysia":             "MY",
+	"united states":            "US",
+	"united states of america": "US",
+	"usa":                      "US",
+	"united kingdom":           "GB",
+	"great britain":            "GB",
+	"uk":                       "GB",
+	"england":                  "GB",
+	"scotland":                 "GB",
+	"wales":                    "GB",
+	"northern ireland":         "GB",
+	"canada":                   "CA",
+	"brazil":                   "BR",
+	"australia":                "AU",
+	"new zealand":              "NZ",
+	"saudi arabia":             "SA",
+	"united arab emirates":     "AE",
+	"uae":                      "AE",
+	"qatar":                    "QA",
+	"bahrain":                  "BH",
+	"kuwait":                   "KW",
+	"israel":                   "IL",
+	"jordan":                   "JO",
+	"france":                   "FR",
+	"germany":                  "DE",
+	"ireland":                  "IE",
+	"japan":                    "JP",
+	"china":                    "CN",
+	"singapore":                "SG",
+	"south korea":              "KR",
+	"mexico":                   "MX",
+	"netherlands":              "NL",
+	"poland":                   "PL",
+	"sweden":                   "SE",
+	"denmark":                  "DK",
+	"norway":                   "NO",
+	"finland":                  "FI",
+	"iceland":                  "IS",
+	"spain":                    "ES",
+	"italy":                    "IT",
+	"portugal":                 "PT",
+	"belgium":                  "BE",
+	"luxembourg":               "LU",
+	"switzerland":              "CH",
+	"austria":                  "AT",
+	"czech republic":           "CZ",
+	"czechia":                  "CZ",
+	"slovakia":                 "SK",
+	"slovenia":                 "SI",
+	"hungary":                  "HU",
+	"romania":                  "RO",
+	"bulgaria":                 "BG",
+	"greece":                   "GR",
+	"lithuania":                "LT",
+	"latvia":                   "LV",
+	"estonia":                  "EE",
+	"russia":                   "RU",
+	"ukraine":                  "UA",
+	"georgia":                  "GE",
+	"kazakhstan":               "KZ",
+	"uzbekistan":               "UZ",
+	"azerbaijan":               "AZ",
+	"south africa":             "ZA",
+	"egypt":                    "EG",
+	"morocco":                  "MA",
+	"nigeria":                  "NG",
+	"argentina":                "AR",
+	"chile":                    "CL",
+	"colombia":                 "CO",
+	"peru":                     "PE",
+	"ecuador":                  "EC",
+	"uruguay":                  "UY",
+	"panama":                   "PA",
+	"puerto rico":              "PR",
+	"dominican republic":       "DO",
+	"cuba":                     "CU",
+	"jamaica":                  "JM",
+	"bahamas":                  "BS",
+	"thailand":                 "TH",
+	"philippines":              "PH",
+	"vietnam":                  "VN",
+	"taiwan":                   "TW",
+	"macau":                    "MO",
+	"macao":                    "MO",
+	"hong kong":                "HK",
+	"monaco":                   "MC",
+	"croatia":                  "HR",
+	"serbia":                   "RS",
+	"turkey":                   "TR",
+	"india":                    "IN",
+	"pakistan":                 "PK",
+	"indonesia":                "ID",
+	"malaysia":                 "MY",
 }
 
-// normalizeCountryCode maps TheSportsDB country names to ISO 3166-1 alpha-2
-// codes so they deduplicate cleanly alongside TMDB country codes.
+// normalizeCountryCode maps TheSportsDB country names and 2-letter codes to
+// uppercase ISO 3166-1 alpha-2 codes, returning "" for non-country or unmapped
+// values so Countries never emits raw names or non-ISO codes like "UK".
 func normalizeCountryCode(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || strings.EqualFold(s, "worldwide") || strings.EqualFold(s, "international") {
 		return ""
 	}
-	if len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z' {
-		return s
-	}
 	if code, ok := countryNameToISO2[strings.ToLower(s)]; ok {
 		return code
 	}
-	return s
+	if len(s) == 2 && isASCIILetter(s[0]) && isASCIILetter(s[1]) {
+		return strings.ToUpper(s)
+	}
+	return ""
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
 func eventKeywords(ev Event) []string {

@@ -62,6 +62,27 @@ func TestParseEventFromFilePath(t *testing.T) {
 			wantOK:    true,
 		},
 		{
+			name:      "flat custom library folder yields to dated scene filename",
+			path:      "/media/Combat Sports/UFC.300.Alpha.vs.Beta.2024.1080p.mkv",
+			wantTitle: "UFC 300 Alpha vs Beta",
+			wantYear:  2024,
+			wantOK:    true,
+		},
+		{
+			name:      "flat custom library folder yields to undated event filename",
+			path:      "/media/Combat Sports/UFC.300.Alpha.vs.Beta.mkv",
+			wantTitle: "UFC 300 Alpha vs Beta",
+			wantYear:  0,
+			wantOK:    true,
+		},
+		{
+			name:      "scene folder yields to readable event filename",
+			path:      "/media/sports/UFC.300.2024.1080p.WEB-DL/UFC 300 Alpha vs Beta (2024).mkv",
+			wantTitle: "UFC 300 Alpha vs Beta",
+			wantYear:  2024,
+			wantOK:    true,
+		},
+		{
 			name:   "prelims file rejected to avoid colliding with main card ID",
 			path:   "/media/sports/UFC 300 Prelims (2024)/UFC.300.Early.Prelims.2024.1080p.mkv",
 			wantOK: false,
@@ -242,6 +263,13 @@ func TestScoreEventMatch(t *testing.T) {
 			event:    Event{IDEvent: "115", StrEvent: "UFC Ultimate Brazil", DateEvent: "1998-10-16"},
 			wantOK:   true,
 			minScore: 0.90,
+		},
+		{
+			name:   "auxiliary prelims query rejects main card",
+			query:  "UFC 300 Prelims",
+			year:   2024,
+			event:  Event{IDEvent: "119", StrEvent: "UFC 300 Alpha vs Beta", DateEvent: "2024-04-13"},
+			wantOK: false,
 		},
 		{
 			name:   "fractional UFC 7.5 rejects wrong year unnumbered special",

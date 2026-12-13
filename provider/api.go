@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -225,10 +226,6 @@ func (c *APIClient) SetUserAgent(ua string) {
 	c.mu.Unlock()
 }
 
-func (c *APIClient) cachedEvent(eventID string) (*Event, bool) {
-	return c.eventsByID.Get(eventID)
-}
-
 // SearchEvents queries searchevents.php?e=<query>[&s=<season>].
 func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]Event, error) {
 	q := strings.TrimSpace(query)
@@ -257,7 +254,7 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 	if err != nil {
 		return nil, err
 	}
-	return cloneEvents(events), nil
+	return slices.Clone(events), nil
 }
 
 // LookupEvent queries lookupevent.php?id=<eventID>.
@@ -315,7 +312,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 	if err != nil {
 		return nil, err
 	}
-	return cloneEvents(events), nil
+	return slices.Clone(events), nil
 }
 
 // LookupLeague queries lookupleague.php?id=<leagueID>.
@@ -365,7 +362,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 	if err != nil {
 		return nil, err
 	}
-	return append([]SeasonEntry(nil), seasons...), nil
+	return slices.Clone(seasons), nil
 }
 
 // AllLeagues queries all_leagues.php and caches the result for 24 hours.
@@ -380,7 +377,7 @@ func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append([]LeagueSummary(nil), leagues...), nil
+	return slices.Clone(leagues), nil
 }
 
 func (c *APIClient) cacheEvents(events []Event) {
@@ -394,21 +391,16 @@ func (c *APIClient) cacheEvents(events []Event) {
 
 func (c *APIClient) doGet(ctx context.Context, endpoint string, params url.Values) ([]byte, error) {
 	waitBudget := c.maxInlineWait
-	for attempt := 0; attempt < 2; attempt++ {
-		body, retryPause, err := c.doGetOnce(ctx, endpoint, params, &waitBudget)
-		if err == nil {
-			return body, nil
-		}
-		if attempt == 0 && retryPause > 0 && retryPause <= waitBudget {
-			if waitErr := c.waitInline(ctx, retryPause); waitErr != nil {
-				return nil, waitErr
-			}
-			waitBudget -= retryPause
-			continue
-		}
-		return nil, err
+	body, retryPause, err := c.doGetOnce(ctx, endpoint, params, &waitBudget)
+	if err == nil || retryPause <= 0 || retryPause > waitBudget {
+		return body, err
 	}
-	return nil, fmt.Errorf("%w: exhausted retries on %s", ErrRateLimited, endpoint)
+	if waitErr := c.waitInline(ctx, retryPause); waitErr != nil {
+		return nil, waitErr
+	}
+	waitBudget -= retryPause
+	body, _, err = c.doGetOnce(ctx, endpoint, params, &waitBudget)
+	return body, err
 }
 
 func (c *APIClient) waitIfPaused(ctx context.Context, waitBudget *time.Duration) error {
@@ -654,13 +646,4 @@ func clonePtr[T any](p *T) *T {
 	}
 	cp := *p
 	return &cp
-}
-
-func cloneEvents(events []Event) []Event {
-	if len(events) == 0 {
-		return nil
-	}
-	out := make([]Event, len(events))
-	copy(out, events)
-	return out
 }

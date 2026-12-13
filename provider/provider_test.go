@@ -34,7 +34,6 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 				StrEvent:          "UFC 300 Alpha vs Beta",
 				StrEventAlternate: "UFC 300",
 				StrSport:          "Fighting",
-				IDLeague:          "4443",
 				StrLeague:         "UFC",
 				StrLeagueBadge:    "https://r2.thesportsdb.com/images/media/league/badge/ufc.png",
 				StrSeason:         "2024",
@@ -57,7 +56,6 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 				IDEvent:          "100401",
 				StrEvent:         "Alex Rivera vs Sam Carter",
 				StrSport:         "Fighting",
-				IDLeague:         "4445",
 				StrLeague:        "Boxing",
 				StrLeagueBadge:   "https://r2.thesportsdb.com/images/media/league/badge/boxing.png",
 				StrSeason:        "2024",
@@ -76,7 +74,6 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 				IDEvent:          "100500",
 				StrEvent:         "UFC 310 Vega vs Novak",
 				StrSport:         "Fighting",
-				IDLeague:         "4443",
 				StrLeague:        "UFC",
 				StrLeagueBadge:   "https://r2.thesportsdb.com/images/media/league/badge/ufc.png",
 				StrSeason:        "2025",
@@ -106,8 +103,8 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 			},
 		},
 		all: []LeagueSummary{
-			{IDLeague: "4443", StrLeague: "UFC", StrSport: "Fighting", StrLeagueAlternate: "Ultimate Fighting Championship"},
-			{IDLeague: "4445", StrLeague: "Boxing", StrSport: "Fighting", StrLeagueAlternate: "Pro Boxing"},
+			{IDLeague: "4443", StrLeague: "UFC", StrLeagueAlternate: "Ultimate Fighting Championship"},
+			{IDLeague: "4445", StrLeague: "Boxing", StrLeagueAlternate: "Pro Boxing"},
 		},
 		seas: map[string][]SeasonEntry{
 			"4443": {
@@ -539,5 +536,51 @@ func TestFreeKeyFallsThroughFromTruncatedSeasonToSearchEvents(t *testing.T) {
 	// 1 call to eventsseason.php + 1 call to searchevents.php.
 	if got := fake.hits.Load(); got != 2 {
 		t.Fatalf("hits = %d, want 2", got)
+	}
+}
+
+func TestSearchSkipsAuxiliaryQueriesWithoutNetwork(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	client := fake.client(DefaultConfig())
+
+	for _, q := range []string{"UFC 300 Prelims", "UFC 300 Weigh-In", "UFC 300 Countdown"} {
+		res, err := client.Search(context.Background(), SearchRequest{
+			Query:    q,
+			ItemType: "movie",
+			Year:     2024,
+		})
+		if err != nil || len(res) != 0 {
+			t.Fatalf("Search(%q) = (%+v, %v), want empty/nil", q, res, err)
+		}
+	}
+	if fake.hits.Load() != 0 {
+		t.Fatalf("auxiliary searches made %d HTTP calls, want 0", fake.hits.Load())
+	}
+}
+
+func TestNormalizeCountryCode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"United States", "US"},
+		{"United States of America", "US"},
+		{"UK", "GB"},
+		{"uk", "GB"},
+		{"us", "US"},
+		{"Hungary", "HU"},
+		{"Puerto Rico", "PR"},
+		{"Worldwide", ""},
+		{"International", ""},
+		{"Unknownland", ""},
+	}
+	for _, tt := range tests {
+		if got := normalizeCountryCode(tt.in); got != tt.want {
+			t.Errorf("normalizeCountryCode(%q) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

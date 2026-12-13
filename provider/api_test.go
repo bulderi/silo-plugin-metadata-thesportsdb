@@ -265,8 +265,8 @@ func TestAPIClientSingleFlightCoalescesConcurrentSeasonRequests(t *testing.T) {
 		t.Fatalf("upstream hits = %d, want 1", got)
 	}
 	// Event returned by EventsSeason should also warm the eventsByID cache.
-	if ev, ok := api.cachedEvent("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
-		t.Fatalf("cachedEvent(200101) = (%+v, %v), want cached event", ev, ok)
+	if ev, ok := api.eventsByID.Get("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
+		t.Fatalf("eventsByID.Get(200101) = (%+v, %v), want cached event", ev, ok)
 	}
 }
 

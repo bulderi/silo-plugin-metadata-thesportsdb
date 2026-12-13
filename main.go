@@ -146,7 +146,7 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 
 	records := make([]*pluginv1.SeasonRecord, 0, len(seasons))
 	for _, season := range seasons {
-		ids, err := stringStruct(map[string]string{"thesportsdb": season.ProviderID})
+		ids, err := stringStruct(map[string]string{provider.CapabilityID: season.ProviderID})
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "encode season provider ids: %v", err)
 		}
@@ -176,7 +176,7 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 
 	records := make([]*pluginv1.EpisodeRecord, 0, len(episodes))
 	for _, ep := range episodes {
-		ids, err := stringStruct(map[string]string{"thesportsdb": ep.ProviderID})
+		ids, err := stringStruct(map[string]string{provider.CapabilityID: ep.ProviderID})
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "encode episode provider ids: %v", err)
 		}

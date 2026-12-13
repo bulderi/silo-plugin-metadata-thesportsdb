@@ -1,26 +1,20 @@
 package provider
 
-// Event mirrors a single event object returned by TheSportsDB API v1
-// (searchevents.php, lookupevent.php, and eventsseason.php).
+// Event mirrors the subset of fields used from a TheSportsDB API v1 event
+// object (searchevents.php, lookupevent.php, and eventsseason.php).
 type Event struct {
 	IDEvent           string `json:"idEvent"`
 	StrEvent          string `json:"strEvent"`
 	StrEventAlternate string `json:"strEventAlternate"`
-	StrFilename       string `json:"strFilename"`
 	StrSport          string `json:"strSport"`
-	IDLeague          string `json:"idLeague"`
 	StrLeague         string `json:"strLeague"`
 	StrLeagueBadge    string `json:"strLeagueBadge"`
 	StrSeason         string `json:"strSeason"`
 	StrDescriptionEN  string `json:"strDescriptionEN"`
-	StrHomeTeam       string `json:"strHomeTeam"`
-	StrAwayTeam       string `json:"strAwayTeam"`
-	IntRound          string `json:"intRound"`
 	StrTimestamp      string `json:"strTimestamp"`
 	DateEvent         string `json:"dateEvent"`
 	DateEventLocal    string `json:"dateEventLocal"`
 	StrTime           string `json:"strTime"`
-	StrTimeLocal      string `json:"strTimeLocal"`
 	StrResult         string `json:"strResult"`
 	StrVenue          string `json:"strVenue"`
 	StrCountry        string `json:"strCountry"`
@@ -31,17 +25,14 @@ type Event struct {
 	StrThumb          string `json:"strThumb"`
 	StrBanner         string `json:"strBanner"`
 	StrVideo          string `json:"strVideo"`
-	StrStatus         string `json:"strStatus"`
-	StrPostponed      string `json:"strPostponed"`
 }
 
-// League mirrors a full league object returned by lookupleague.php.
+// League mirrors the subset of fields used from lookupleague.php.
 type League struct {
 	IDLeague           string `json:"idLeague"`
 	StrSport           string `json:"strSport"`
 	StrLeague          string `json:"strLeague"`
 	StrLeagueAlternate string `json:"strLeagueAlternate"`
-	StrCurrentSeason   string `json:"strCurrentSeason"`
 	IntFormedYear      string `json:"intFormedYear"`
 	DateFirstEvent     string `json:"dateFirstEvent"`
 	StrCountry         string `json:"strCountry"`
@@ -54,14 +45,12 @@ type League struct {
 	StrBadge           string `json:"strBadge"`
 	StrLogo            string `json:"strLogo"`
 	StrPoster          string `json:"strPoster"`
-	StrTrophy          string `json:"strTrophy"`
 }
 
-// LeagueSummary mirrors one entry from all_leagues.php.
+// LeagueSummary mirrors the subset of fields used from all_leagues.php.
 type LeagueSummary struct {
 	IDLeague           string `json:"idLeague"`
 	StrLeague          string `json:"strLeague"`
-	StrSport           string `json:"strSport"`
 	StrLeagueAlternate string `json:"strLeagueAlternate"`
 }
 

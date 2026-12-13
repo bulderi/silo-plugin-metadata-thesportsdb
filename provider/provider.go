@@ -116,7 +116,7 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) ([]SearchResult,
 	}
 
 	query := strings.TrimSpace(req.Query)
-	if query == "" {
+	if query == "" || isAuxiliaryEvent(query) {
 		return nil, nil
 	}
 
@@ -308,7 +308,7 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 	}
 
 	query := strings.TrimSpace(req.Query)
-	if query == "" {
+	if query == "" || isAuxiliaryEvent(query) {
 		return nil, nil
 	}
 	leagues, err := c.api.AllLeagues(ctx)
@@ -322,7 +322,7 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 		title := strings.TrimSpace(m.StrLeague)
 		out = append(out, SearchResult{
 			ProviderID:       id,
-			ProviderIDs:      map[string]string{capabilityID: id},
+			ProviderIDs:      map[string]string{CapabilityID: id},
 			Title:            title,
 			TitleAliases:     alternateTitleAliases(m.StrLeagueAlternate, title),
 			TitleLanguage:    "en",
@@ -434,7 +434,7 @@ func (c *Client) resolveExternalEventID(ids map[string]string) string {
 func resolveProviderID(direct string, ids map[string]string) string {
 	raw := strings.TrimSpace(direct)
 	if raw == "" && ids != nil {
-		raw = strings.TrimSpace(ids[capabilityID])
+		raw = strings.TrimSpace(ids[CapabilityID])
 	}
 	if !isDigitsOnly(raw) {
 		return ""
