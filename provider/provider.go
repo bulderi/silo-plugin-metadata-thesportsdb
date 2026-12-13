@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	maxSearchAttempts    = 4
+	maxSearchAttempts    = 3
 	maxSearchResults     = 10
 	externalIDMapTTL     = 24 * time.Hour
 	externalIDMapMaxSize = 4000
@@ -350,32 +350,33 @@ func (c *Client) searchMovieEvents(ctx context.Context, title string, year int, 
 
 	var collected []Event
 
-	// 1. Check in-memory season cache first (zero HTTP calls!).
+	// 1. For known leagues (UFC, Boxing) with a year, check/fetch eventsseason.php
+	// first. With a Patreon key this caches the entire year in 1 call; even on the
+	// free key ("123"), 1 call caches up to 15 events (covering 100% of earlier UFC
+	// years and slashing total requests during library refreshes).
 	if leagueID != "" && seasonStr != "" {
-		if cached, ok := c.api.CachedSeasonEvents(leagueID, seasonStr); ok {
-			collected = append(collected, cached...)
-			if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 && ranked[0].score >= earlyStopScore {
-				return ranked, nil
-			}
-		} else if !cfg.IsFreeKey() {
-			// With a personal/Patreon key, eventsseason.php returns the entire
-			// year in 1 request — ideal for UFC/Boxing libraries.
-			events, err := c.api.EventsSeason(ctx, leagueID, seasonStr)
-			if err != nil {
-				return nil, err
-			}
-			collected = append(collected, events...)
-			if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 && ranked[0].score >= earlyStopScore {
-				return ranked, nil
-			}
+		events, err := c.api.EventsSeason(ctx, leagueID, seasonStr)
+		if err != nil {
+			return nil, err
+		}
+		collected = append(collected, events...)
+		if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 && ranked[0].score >= earlyStopScore {
+			return ranked, nil
 		}
 	}
 
-	// 2. Query searchevents.php using normalized query variants, stopping as
-	// soon as a high-confidence match is found.
+	// 2. Fall through to searchevents.php (covers events beyond the free tier's
+	// 15-event season cap as well as all other sports/leagues), stopping as soon
+	// as a high-confidence match is found.
 	queries := buildSearchQueries(title, year)
-	if len(queries) > maxSearchAttempts {
-		queries = queries[:maxSearchAttempts]
+	limit := maxSearchAttempts
+	if cfg.IsFreeKey() {
+		if _, isNumbered := extractNumberedPrefix(foldDiacritics(title)); isNumbered {
+			limit = 2
+		}
+	}
+	if len(queries) > limit {
+		queries = queries[:limit]
 	}
 	for _, q := range queries {
 		events, err := c.api.SearchEvents(ctx, q.Query, q.Season)
@@ -393,25 +394,7 @@ func (c *Client) searchMovieEvents(ctx context.Context, title string, year int, 
 		}
 	}
 
-	ranked := rankEventMatches(title, year, collected, minScore)
-	if len(ranked) > 0 {
-		return ranked, nil
-	}
-
-	// 3. Final fallback on the free key: check eventsseason.php (covers the
-	// first 15 events of the season) if we haven't checked it yet.
-	if cfg.IsFreeKey() && leagueID != "" && seasonStr != "" {
-		if _, alreadyCached := c.api.CachedSeasonEvents(leagueID, seasonStr); !alreadyCached {
-			events, err := c.api.EventsSeason(ctx, leagueID, seasonStr)
-			if err != nil {
-				return nil, err
-			}
-			collected = append(collected, events...)
-			ranked = rankEventMatches(title, year, collected, minScore)
-		}
-	}
-
-	return ranked, nil
+	return rankEventMatches(title, year, collected, minScore), nil
 }
 
 func (c *Client) recordExternalEventIDs(ids map[string]string, eventID string) {

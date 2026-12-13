@@ -42,8 +42,8 @@ Binaries are published for Linux amd64, Linux arm64, macOS arm64, FreeBSD amd64,
 
 ## Good to know
 
-- **Rate-limit friendly and cached.** Requests on the free key (`123`) are conservatively paced (~1 request per 2.2 seconds, burst 1) and pause cleanly on HTTP 429 (`Retry-After` or a 60-second default cooldown). Every event returned by `searchevents.php` or `eventsseason.php` warms the in-memory event cache, so a full `Search` + `GetMetadata` + `GetImages` pass typically uses a single HTTP request.
-- **Season-level caching on personal/Patreon keys.** With a custom API key, UFC (`4443`) and Boxing (`4445`) lookups cache the full year via `eventsseason.php`, serving every event in that year from memory. On the free key (`123`), the plugin queries `searchevents.php` first so events later in the year are not hidden by the free tier's 15-event season cap.
+- **Rate-limit friendly and cached.** Requests on the free key (`123`) are conservatively paced (~1 request per 4.2 seconds, burst 1) to stay below Cloudflare's free-tier limit, and pause cleanly on HTTP 429 (`Retry-After`, waiting inline when the request deadline allows or returning `RESOURCE_EXHAUSTED` for short interactive calls). Every event returned by `eventsseason.php` or `searchevents.php` warms the in-memory event cache, so a full `Search` + `GetMetadata` + `GetImages` pass typically uses a single HTTP request.
+- **Season-level caching.** For UFC (`4443`) and Boxing (`4445`) lookups with a year, the plugin caches `eventsseason.php` first (covering the entire year in 1 request on a personal/Patreon key, and up to 15 events per year on key `123`), then falls through to `searchevents.php` for events beyond the free tier's 15-event season cap.
 - **No false claims on auxiliary files.** During filename-based matching below TMDB, files labeled as prelims, early prelims, weigh-ins, countdowns, embedded episodes, press conferences, or post-fight shows are skipped so they never collide with the main card's TheSportsDB event ID.
 
 ---

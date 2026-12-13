@@ -451,3 +451,28 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 		t.Fatalf("disabled series mode made HTTP calls")
 	}
 }
+
+func TestFreeKeyFallsThroughFromTruncatedSeasonToSearchEvents(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	// Simulate free-key truncation: 2025 season list lacks UFC 310, but
+	// searchevents.php still finds it.
+	fake.season["4443:2025"] = []Event{
+		{IDEvent: "100499", StrEvent: "UFC Fight Night 250 Early Card", StrSeason: "2025", DateEvent: "2025-01-11"},
+	}
+
+	client := fake.client(DefaultConfig())
+	res, err := client.Search(context.Background(), SearchRequest{
+		Query:    "UFC 310: Vega vs. Novak",
+		ItemType: "movie",
+		Year:     2025,
+	})
+	if err != nil || len(res) != 1 || res[0].ProviderID != "100500" {
+		t.Fatalf("Search(truncated season fallback) = (%+v, %v), want event 100500", res, err)
+	}
+	// 1 call to eventsseason.php + 1 call to searchevents.php.
+	if got := fake.hits.Load(); got != 2 {
+		t.Fatalf("hits = %d, want 2", got)
+	}
+}

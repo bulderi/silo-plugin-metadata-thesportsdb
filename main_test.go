@@ -166,8 +166,18 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 				"events": []map[string]any{{
 					"idEvent":          "100300",
 					"strEvent":         "UFC 300 Alpha vs Beta",
+					"strSport":         "Fighting",
+					"idLeague":         "4443",
+					"strLeague":        "UFC",
+					"strLeagueBadge":   "https://r2.thesportsdb.com/images/media/league/badge/ufc.png",
+					"strSeason":        "2024",
 					"dateEvent":        "2024-04-13",
 					"strDescriptionEN": "Spoiler-free event overview.",
+					"strVenue":         "T-Mobile Arena",
+					"strCity":          "Las Vegas",
+					"strCountry":       "United States",
+					"strPoster":        "https://r2.thesportsdb.com/images/media/event/poster/ufc300.jpg",
+					"strFanart":        "https://r2.thesportsdb.com/images/media/event/fanart/ufc300.jpg",
 					"strThumb":         "https://r2.thesportsdb.com/images/media/event/thumb/ufc300.jpg",
 				}},
 			})

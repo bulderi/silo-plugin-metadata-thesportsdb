@@ -23,18 +23,20 @@ const (
 	defaultHTTPTimeout = 20 * time.Second
 	maxResponseBytes   = 16 << 20 // 16 MiB
 
-	// Free key ("123") conservative pacing: ~26 req/min, burst 1.
-	freeKeyInterval = 2300 * time.Millisecond
+	// Free key ("123") conservative pacing: ~14 req/min, burst 1, staying below
+	// TheSportsDB's Cloudflare free-tier WAF window.
+	freeKeyInterval = 4200 * time.Millisecond
 	freeKeyBurst    = 1
 
 	// Personal / Patreon API v1 pacing: ~90 req/min, burst 3.
 	customKeyInterval = 670 * time.Millisecond
 	customKeyBurst    = 3
 
-	defaultRateLimitPause = 60 * time.Second
+	defaultRateLimitPause = 65 * time.Second
 	minRateLimitPause     = 5 * time.Second
 	maxRateLimitPause     = 10 * time.Minute
-	defaultMaxInlineWait  = 65 * time.Second
+	retryAfterBuffer      = 2 * time.Second
+	defaultMaxInlineWait  = 135 * time.Second
 
 	eventCacheTTL       = 30 * time.Minute
 	searchCacheTTL      = 15 * time.Minute
@@ -499,7 +501,7 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now())
+		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now()) + retryAfterBuffer
 		pause = c.setPause(pause)
 		return nil, pause, fmt.Errorf("%w: HTTP 429 on %s (retry after %s)", ErrRateLimited, endpoint, pause.Round(time.Second))
 	}
