@@ -245,16 +245,11 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 	}
 	cacheKey := strings.ToLower(q) + "|" + s
 	events, err := c.searchByKey.Load(ctx, cacheKey, searchCacheTTL, func() ([]Event, error) {
-		params := url.Values{}
-		params.Set("e", q)
+		params := url.Values{"e": {q}}
 		if s != "" {
 			params.Set("s", s)
 		}
-		body, err := c.doGet(ctx, "searchevents.php", params)
-		if err != nil {
-			return nil, err
-		}
-		parsed, err := decodeList[Event](body, "event")
+		parsed, err := fetchList[Event](ctx, c, "searchevents.php", params, "event")
 		if err != nil {
 			return nil, err
 		}
@@ -274,18 +269,9 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 		return nil, nil
 	}
 	ev, err := c.eventsByID.Load(ctx, id, eventCacheTTL, func() (*Event, error) {
-		params := url.Values{}
-		params.Set("id", id)
-		body, err := c.doGet(ctx, "lookupevent.php", params)
-		if err != nil {
+		events, err := fetchList[Event](ctx, c, "lookupevent.php", url.Values{"id": {id}}, "events")
+		if err != nil || len(events) == 0 {
 			return nil, err
-		}
-		events, err := decodeList[Event](body, "events")
-		if err != nil {
-			return nil, err
-		}
-		if len(events) == 0 {
-			return nil, nil
 		}
 		c.cacheEvents(events)
 		return &events[0], nil
@@ -305,14 +291,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 	}
 	cacheKey := id + ":" + s
 	events, err := c.seasonEvents.Load(ctx, cacheKey, seasonCacheTTL, func() ([]Event, error) {
-		params := url.Values{}
-		params.Set("id", id)
-		params.Set("s", s)
-		body, err := c.doGet(ctx, "eventsseason.php", params)
-		if err != nil {
-			return nil, err
-		}
-		parsed, err := decodeList[Event](body, "events")
+		parsed, err := fetchList[Event](ctx, c, "eventsseason.php", url.Values{"id": {id}, "s": {s}}, "events")
 		if err != nil {
 			return nil, err
 		}
@@ -332,21 +311,11 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 		return nil, nil
 	}
 	league, err := c.leaguesByID.Load(ctx, id, leagueCacheTTL, func() (*League, error) {
-		params := url.Values{}
-		params.Set("id", id)
-		body, err := c.doGet(ctx, "lookupleague.php", params)
-		if err != nil {
+		leagues, err := fetchList[League](ctx, c, "lookupleague.php", url.Values{"id": {id}}, "leagues")
+		if err != nil || len(leagues) == 0 {
 			return nil, err
 		}
-		leagues, err := decodeList[League](body, "leagues")
-		if err != nil {
-			return nil, err
-		}
-		if len(leagues) == 0 {
-			return nil, nil
-		}
-		found := leagues[0]
-		return &found, nil
+		return &leagues[0], nil
 	})
 	if err != nil {
 		return nil, err
@@ -361,13 +330,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 		return nil, nil
 	}
 	seasons, err := c.leagueSeasons.Load(ctx, id, leagueCacheTTL, func() ([]SeasonEntry, error) {
-		params := url.Values{}
-		params.Set("id", id)
-		body, err := c.doGet(ctx, "search_all_seasons.php", params)
-		if err != nil {
-			return nil, err
-		}
-		return decodeList[SeasonEntry](body, "seasons")
+		return fetchList[SeasonEntry](ctx, c, "search_all_seasons.php", url.Values{"id": {id}}, "seasons")
 	})
 	if err != nil {
 		return nil, err
@@ -378,16 +341,20 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 // AllLeagues queries all_leagues.php and caches the result for 24 hours.
 func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
 	leagues, err := c.allLeagues.Load(ctx, "all", allLeaguesCacheTTL, func() ([]LeagueSummary, error) {
-		body, err := c.doGet(ctx, "all_leagues.php", nil)
-		if err != nil {
-			return nil, err
-		}
-		return decodeList[LeagueSummary](body, "leagues")
+		return fetchList[LeagueSummary](ctx, c, "all_leagues.php", nil, "leagues")
 	})
 	if err != nil {
 		return nil, err
 	}
 	return slices.Clone(leagues), nil
+}
+
+func fetchList[T any](ctx context.Context, c *APIClient, endpoint string, params url.Values, field string) ([]T, error) {
+	body, err := c.doGet(ctx, endpoint, params)
+	if err != nil {
+		return nil, err
+	}
+	return decodeList[T](body, field)
 }
 
 func (c *APIClient) cacheEvents(events []Event) {

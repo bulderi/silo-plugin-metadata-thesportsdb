@@ -192,22 +192,18 @@ func leagueSummaryToSearchResult(m LeagueSummary) (SearchResult, bool) {
 }
 
 func leagueToSearchResult(l League) (SearchResult, bool) {
-	id := strings.TrimSpace(l.IDLeague)
-	title := strings.TrimSpace(l.StrLeague)
-	if id == "" || title == "" {
+	res, ok := leagueSummaryToSearchResult(LeagueSummary{
+		IDLeague:           l.IDLeague,
+		StrLeague:          l.StrLeague,
+		StrLeagueAlternate: l.StrLeagueAlternate,
+	})
+	if !ok {
 		return SearchResult{}, false
 	}
-	return SearchResult{
-		ProviderID:       id,
-		ProviderIDs:      map[string]string{CapabilityID: id},
-		Title:            title,
-		TitleAliases:     alternateTitleAliases(l.StrLeagueAlternate, title),
-		TitleLanguage:    "en",
-		OriginalLanguage: "en",
-		Year:             leagueFormedYear(l),
-		ImageURL:         firstArtworkURL(l.StrPoster, l.StrBadge),
-		Overview:         cleanText(l.StrDescriptionEN),
-	}, true
+	res.Year = leagueFormedYear(l)
+	res.ImageURL = firstArtworkURL(l.StrPoster, l.StrBadge)
+	res.Overview = cleanText(l.StrDescriptionEN)
+	return res, true
 }
 
 func leagueFormedYear(l League) int {
