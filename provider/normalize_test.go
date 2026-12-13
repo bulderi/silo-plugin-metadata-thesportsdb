@@ -1,0 +1,221 @@
+package provider
+
+import "testing"
+
+func TestParseEventFromFilePath(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		path      string
+		wantTitle string
+		wantYear  int
+		wantOK    bool
+	}{
+		{
+			name:      "standard folder with year and imdb tag",
+			path:      "/media/sports/UFC 300 - Alpha vs. Beta (2024) [imdb-tt1000001]/UFC.300.Alpha.vs.Beta.2024.1080p.WEB-DL.x264-GRP.mkv",
+			wantTitle: "UFC 300 Alpha vs Beta",
+			wantYear:  2024,
+			wantOK:    true,
+		},
+		{
+			name:      "generic filename falls back to parent event folder",
+			path:      "/videos/UFC/UFC 305/Main Card.mkv",
+			wantTitle: "UFC 305",
+			wantYear:  0,
+			wantOK:    true,
+		},
+		{
+			name:      "scene filename directly in generic folder strips streaming tag",
+			path:      "/media/fights/Alex.Rivera.vs.Sam.Carter.2026.NF.1080p.WEB-DL.EAC3.5.1.x264-GRP.mkv",
+			wantTitle: "Alex Rivera vs Sam Carter",
+			wantYear:  2026,
+			wantOK:    true,
+		},
+		{
+			name:      "broadcast brand ESPN inside title is preserved",
+			path:      "/media/sports/UFC on ESPN 65 - Diaz vs. Silva (2025) [imdb-]/UFC.on.ESPN.65.2025.1080p.HDTV.h264-GRP.mp4",
+			wantTitle: "UFC on ESPN 65 Diaz vs Silva",
+			wantYear:  2025,
+			wantOK:    true,
+		},
+		{
+			name:      "hyphenated fighter surname normalized",
+			path:      "/media/sports/UFC Fight Night 240 - Cortes-Acosta vs. Walker (2026) [imdb-]/UFC.Fight.Night.240.2026.1080p.mp4",
+			wantTitle: "UFC Fight Night 240 Cortes Acosta vs Walker",
+			wantYear:  2026,
+			wantOK:    true,
+		},
+		{
+			name:   "prelims file rejected to avoid colliding with main card ID",
+			path:   "/media/sports/UFC 300 Prelims (2024)/UFC.300.Early.Prelims.2024.1080p.mkv",
+			wantOK: false,
+		},
+		{
+			name:   "countdown show rejected",
+			path:   "/media/sports/UFC 300 Countdown (2024)/UFC.300.Countdown.2024.1080p.mkv",
+			wantOK: false,
+		},
+		{
+			name:   "weigh-in rejected",
+			path:   "/media/sports/UFC 300 (2024)/UFC.300.Weigh-In.2024.720p.mkv",
+			wantOK: false,
+		},
+		{
+			name:   "empty path rejected",
+			path:   "",
+			wantOK: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			title, year, ok := parseEventFromFilePath(tt.path)
+			if ok != tt.wantOK {
+				t.Fatalf("parseEventFromFilePath(%q) ok = %v (title=%q year=%d), want %v", tt.path, ok, title, year, tt.wantOK)
+			}
+			if !tt.wantOK {
+				return
+			}
+			if title != tt.wantTitle || year != tt.wantYear {
+				t.Fatalf("parseEventFromFilePath(%q) = (%q, %d), want (%q, %d)", tt.path, title, year, tt.wantTitle, tt.wantYear)
+			}
+		})
+	}
+}
+
+func TestScoreEventMatch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		query    string
+		year     int
+		event    Event
+		wantOK   bool
+		minScore float64
+		maxScore float64
+	}{
+		{
+			name:     "exact numbered UFC event with punctuation and diacritic differences",
+			query:    "UFC 327: Procházka vs. Ulberg",
+			year:     2026,
+			event:    Event{IDEvent: "101", StrEvent: "UFC 327 Prochazka vs Ulberg", DateEvent: "2026-04-11"},
+			wantOK:   true,
+			minScore: 0.95,
+		},
+		{
+			name:     "numbered UFC event prefix only matches full event",
+			query:    "UFC 305",
+			year:     0,
+			event:    Event{IDEvent: "102", StrEvent: "UFC 305 Du Plessis vs Adesanya", DateEvent: "2024-08-17"},
+			wantOK:   true,
+			minScore: 0.90,
+		},
+		{
+			name:   "numbered UFC event rejects wrong number",
+			query:  "UFC 305: Du Plessis vs. Adesanya",
+			year:   2024,
+			event:  Event{IDEvent: "103", StrEvent: "UFC 306 OMalley vs Dvalishvili", DateEvent: "2024-09-14"},
+			wantOK: false,
+		},
+		{
+			name:   "numbered UFC event rejects Fight Night with same number",
+			query:  "UFC 240",
+			year:   2024,
+			event:  Event{IDEvent: "104", StrEvent: "UFC Fight Night 240 Allen vs Curtis 2", DateEvent: "2024-04-06"},
+			wantOK: false,
+		},
+		{
+			name:     "unnumbered UFC Fight Night matches numbered card by fighters and year",
+			query:    "UFC Fight Night: Rivera vs. Carter",
+			year:     2026,
+			event:    Event{IDEvent: "105", StrEvent: "UFC Fight Night 271 Rivera vs Carter", DateEvent: "2026-03-28"},
+			wantOK:   true,
+			minScore: 0.90,
+		},
+		{
+			name:     "boxing matchup with reversed fighter order matches",
+			query:    "Sam Carter vs. Alex Rivera",
+			year:     2024,
+			event:    Event{IDEvent: "106", StrEvent: "Alex Rivera vs Sam Carter", DateEvent: "2024-05-18"},
+			wantOK:   true,
+			minScore: 0.85,
+		},
+		{
+			name:   "boxing matchup rejects different opponent",
+			query:  "Alex Rivera vs. Sam Carter",
+			year:   2024,
+			event:  Event{IDEvent: "107", StrEvent: "Alex Rivera vs Jordan Ellis", DateEvent: "2024-06-15"},
+			wantOK: false,
+		},
+		{
+			name:   "year mismatch greater than 1 is rejected",
+			query:  "Alex Rivera vs. Sam Carter",
+			year:   2024,
+			event:  Event{IDEvent: "108", StrEvent: "Alex Rivera vs Sam Carter", DateEvent: "2026-05-18"},
+			wantOK: false,
+		},
+		{
+			name:     "roman numeral II matches Arabic 2",
+			query:    "Marcus Vega vs. Ivan Novak II",
+			year:     2025,
+			event:    Event{IDEvent: "109", StrEvent: "Marcus Vega vs Ivan Novak 2", DateEvent: "2025-02-22"},
+			wantOK:   true,
+			minScore: 0.95,
+		},
+		{
+			name:     "rematch without year confirmation penalized against first fight",
+			query:    "Marcus Vega vs. Ivan Novak II",
+			year:     0,
+			event:    Event{IDEvent: "110", StrEvent: "Marcus Vega vs Ivan Novak", DateEvent: "2024-10-12"},
+			wantOK:   true,
+			minScore: 0.60,
+			maxScore: 0.78,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			score, ok := scoreEventMatch(tt.query, tt.year, tt.event)
+			if ok != tt.wantOK {
+				t.Fatalf("scoreEventMatch() ok = %v (score=%.3f), want %v", ok, score, tt.wantOK)
+			}
+			if !tt.wantOK {
+				return
+			}
+			if tt.minScore > 0 && score < tt.minScore {
+				t.Fatalf("score = %.3f, want >= %.3f", score, tt.minScore)
+			}
+			if tt.maxScore > 0 && score > tt.maxScore {
+				t.Fatalf("score = %.3f, want <= %.3f", score, tt.maxScore)
+			}
+		})
+	}
+}
+
+func TestBuildSearchQueries(t *testing.T) {
+	t.Parallel()
+
+	ufc := buildSearchQueries("UFC Fight Night 240: Cortes-Acosta vs. Walker", 2026)
+	if len(ufc) < 2 {
+		t.Fatalf("ufc queries = %+v, want >= 2", ufc)
+	}
+	if ufc[0].Query != "UFC Fight Night 240" || ufc[0].Season != "2026" {
+		t.Fatalf("ufc[0] = %+v, want prefix + season", ufc[0])
+	}
+
+	boxing := buildSearchQueries("Marcus Vega vs. Ivan Novak II", 2025)
+	if len(boxing) < 3 {
+		t.Fatalf("boxing queries = %+v, want >= 3", boxing)
+	}
+	if boxing[0].Query != "Marcus Vega vs Ivan Novak 2" || boxing[0].Season != "2025" {
+		t.Fatalf("boxing[0] = %+v, want normalized arabic + season", boxing[0])
+	}
+	if boxing[1].Query != "marcus vega vs ivan novak" || boxing[1].Season != "2025" {
+		t.Fatalf("boxing[1] = %+v, want sequel-stripped + season", boxing[1])
+	}
+}

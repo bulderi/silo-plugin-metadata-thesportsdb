@@ -1,0 +1,331 @@
+package provider
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+func TestAPIClientRateLimitPauseAndRecovery(t *testing.T) {
+	t.Parallel()
+
+	var mu sync.Mutex
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		mu.Lock()
+		now = now.Add(d)
+		mu.Unlock()
+	}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta","dateEvent":"2024-04-13"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 1),
+		WithClock(clock),
+	)
+
+	// First call hits HTTP 429 and sets a 30s pause.
+	_, err := api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("first LookupEvent() err = %v, want ErrRateLimited", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
+	}
+
+	// Second call while paused fails fast with zero outbound traffic.
+	advance(10 * time.Second)
+	_, err = api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("paused LookupEvent() err = %v, want ErrRateLimited", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("paused call should not hit server: hits = %d", hits.Load())
+	}
+
+	// After pause expires, lookup succeeds and caches the event.
+	advance(25 * time.Second)
+	ev, err := api.LookupEvent(context.Background(), "100300")
+	if err != nil {
+		t.Fatalf("recovered LookupEvent() err = %v", err)
+	}
+	if ev == nil || ev.StrEvent != "UFC 300 Alpha vs Beta" {
+		t.Fatalf("recovered event = %+v", ev)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2", hits.Load())
+	}
+}
+
+func TestAPIClientSecretRedactionOnNetworkAndAuthErrors(t *testing.T) {
+	t.Parallel()
+
+	const secretKey = "patreon-secret-token-987654"
+
+	// Closed server produces a *url.Error containing the full request URL.
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+
+	api := NewAPIClient(
+		WithBaseURL(closedURL),
+		WithRateLimit(rate.Inf, 1),
+	)
+	api.SetAPIKey(secretKey)
+
+	_, err := api.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("closed server err = %v, want ErrUnavailable", err)
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("error leaked secret API key: %q", err.Error())
+	}
+
+	// 401/403 maps to ErrKeyRejected without leaking the key.
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(authSrv.Close)
+
+	api2 := NewAPIClient(
+		WithBaseURL(authSrv.URL),
+		WithHTTPClient(authSrv.Client()),
+		WithRateLimit(rate.Inf, 1),
+	)
+	api2.SetAPIKey(secretKey)
+
+	_, err = api2.LookupEvent(context.Background(), "100300")
+	if !errors.Is(err, ErrKeyRejected) {
+		t.Fatalf("401 err = %v, want ErrKeyRejected", err)
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("401 error leaked secret API key: %q", err.Error())
+	}
+}
+
+func TestAPIClientErrorMappingAndStringEmptyPayloads(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		apiKey  string
+		wantErr error
+	}{
+		{
+			name:    "503 unavailable",
+			status:  http.StatusServiceUnavailable,
+			body:    "maintenance",
+			wantErr: ErrUnavailable,
+		},
+		{
+			name:    "garbled json -> unusable",
+			status:  http.StatusOK,
+			body:    "<html>bad gateway</html>",
+			wantErr: ErrUnusableAnswer,
+		},
+		{
+			name:    "invalid key json message -> rejected",
+			status:  http.StatusOK,
+			body:    `{"message":"Invalid API key"}`,
+			apiKey:  "badkey",
+			wantErr: ErrKeyRejected,
+		},
+		{
+			name:    "404 non-json with custom key -> rejected",
+			status:  http.StatusNotFound,
+			body:    `<html>Not Found</html>`,
+			apiKey:  "badkey",
+			wantErr: ErrKeyRejected,
+		},
+		{
+			name:    "string no data found -> empty ok",
+			status:  http.StatusOK,
+			body:    `{"event":"no data found"}`,
+			wantErr: nil,
+		},
+		{
+			name:    "null event list -> empty ok",
+			status:  http.StatusOK,
+			body:    `{"event":null}`,
+			wantErr: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			api := NewAPIClient(
+				WithBaseURL(srv.URL),
+				WithHTTPClient(srv.Client()),
+				WithRateLimit(rate.Inf, 1),
+			)
+			if tt.apiKey != "" {
+				api.SetAPIKey(tt.apiKey)
+			}
+
+			events, err := api.SearchEvents(context.Background(), "UFC 300", "2024")
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("SearchEvents() err = %v, want %v", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SearchEvents() unexpected err = %v", err)
+			}
+			if len(events) != 0 {
+				t.Fatalf("SearchEvents() = %+v, want empty", events)
+			}
+		})
+	}
+}
+
+func TestAPIClientSingleFlightCoalescesConcurrentSeasonRequests(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		<-gate
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"200101","strEvent":"UFC 310 Alpha vs Beta","dateEvent":"2025-02-08"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+
+	const workers = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			evs, err := api.EventsSeason(context.Background(), "4443", "2025")
+			if err != nil {
+				errs <- err
+				return
+			}
+			if len(evs) != 1 || evs[0].IDEvent != "200101" {
+				errs <- errors.New("unexpected events payload")
+			}
+		}()
+	}
+
+	// Let all goroutines queue on the singleFlight call before releasing.
+	time.Sleep(25 * time.Millisecond)
+	close(gate)
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		t.Fatalf("concurrent EventsSeason() failed: %v", err)
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("upstream hits = %d, want 1", got)
+	}
+	// Event returned by EventsSeason should also warm the eventsByID cache.
+	if ev, ok := api.CachedEvent("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
+		t.Fatalf("CachedEvent(200101) = (%+v, %v), want cached event", ev, ok)
+	}
+}
+
+func TestAPIClientSetAPIKeyClearsSeasonCache(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/123/") {
+			_, _ = w.Write([]byte(`{"events":[{"idEvent":"1","strEvent":"Event 1"}]}`))
+		} else {
+			_, _ = w.Write([]byte(`{"events":[{"idEvent":"1","strEvent":"Event 1"},{"idEvent":"2","strEvent":"Event 2"}]}`))
+		}
+		_ = n
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+	)
+
+	evs1, err := api.EventsSeason(context.Background(), "4443", "2025")
+	if err != nil || len(evs1) != 1 {
+		t.Fatalf("free key EventsSeason() = (%d, %v), want 1", len(evs1), err)
+	}
+
+	// Switching to a custom key must clear the truncated free-key season cache.
+	api.SetAPIKey("custom-patreon-key")
+	evs2, err := api.EventsSeason(context.Background(), "4443", "2025")
+	if err != nil || len(evs2) != 2 {
+		t.Fatalf("custom key EventsSeason() = (%d, %v), want 2", len(evs2), err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2", hits.Load())
+	}
+}
+
+func TestAPIClientRejectsNonDigitIDsWithoutNetwork(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRateLimit(rate.Inf, 10))
+	ctx := context.Background()
+
+	if ev, err := api.LookupEvent(ctx, "../etc/passwd"); err != nil || ev != nil {
+		t.Fatalf("LookupEvent(traversal) = (%+v, %v), want (nil, nil)", ev, err)
+	}
+	if l, err := api.LookupLeague(ctx, "4443&extra=1"); err != nil || l != nil {
+		t.Fatalf("LookupLeague(injection) = (%+v, %v), want (nil, nil)", l, err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("invalid IDs made %d network requests", hits.Load())
+	}
+}

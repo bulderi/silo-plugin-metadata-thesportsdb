@@ -1,0 +1,131 @@
+{
+  "plugin_id": "bulderi.thesportsdb",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "presentation": {
+    "display_name": "TheSportsDB Metadata",
+    "summary": "Movie and series metadata and high-resolution artwork for sporting events from TheSportsDB.",
+    "description_markdown": "Metadata and artwork provider powered by TheSportsDB API v1, built first for **Movies** libraries containing standalone sporting events (UFC, Boxing, MMA, motorsport, and other live events) without requiring TV-series folder layouts.\n\n- **Movies mode (primary or below TMDB):** Identifies individual events via `Search` (`title` + `year`) or matches already-identified TMDB/IMDb sports movies by folder and filename when placed below TMDB in a dedicated sports movie library. Supplies high-resolution event posters, fanart backdrops, transparent league badges as logos, banners, thumbnails, YouTube video links, venue/location taglines, promotion studios, and spoiler-free event descriptions.\n- **Spoiler-safe by default:** Uses `strDescriptionEN` for overviews and keeps match results (`strResult`) off unless explicitly enabled in settings.\n- **Optional Series mode:** Maps leagues to series, seasons to years, and events to episodes with air-date episode labels.\n- **Opt-in per library:** Installed disabled by default (`default_enabled: false`) so it never queries general movie or TV libraries.",
+    "setup_markdown": "Works out of the box with no account using TheSportsDB's free public API key (`123`, conservatively rate-limited).\n\n1. Install the plugin and optionally enter a personal or Patreon TheSportsDB API v1 key under **Plugins > TheSportsDB Metadata** for higher request rates and complete season listings.\n2. Open your sports library's **Metadata Providers** settings and enable **TheSportsDB**:\n   - Place it **below TMDB** in a sports Movies library to fill missing posters, backdrops, logos, and descriptions on existing titles.\n   - Or place it **above TMDB** (or as sole provider) to identify standalone event movies or league series directly from TheSportsDB.\n3. Refresh titles in your sports library to fetch artwork and metadata.",
+    "homepage_url": "https://www.thesportsdb.com",
+    "source_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb",
+    "support_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/issues",
+    "changelog_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases",
+    "publisher_name": "bulderi",
+    "publisher_url": "https://github.com/bulderi",
+    "license_spdx": "AGPL-3.0-only"
+  },
+  "supported_platforms": [
+    {
+      "os": "darwin",
+      "arch": "arm64"
+    },
+    {
+      "os": "freebsd",
+      "arch": "amd64"
+    },
+    {
+      "os": "freebsd",
+      "arch": "arm64"
+    },
+    {
+      "os": "linux",
+      "arch": "amd64"
+    },
+    {
+      "os": "linux",
+      "arch": "arm64"
+    }
+  ],
+  "capabilities": [
+    {
+      "type": "metadata_provider.v1",
+      "id": "thesportsdb",
+      "display_name": "TheSportsDB",
+      "description": "Sports event metadata and artwork from TheSportsDB for individual event movies and optional league series.",
+      "metadata": {
+        "default_enabled": false,
+        "default_priority": {
+          "movie": 50,
+          "series": 50,
+          "season": 50,
+          "episode": 50
+        },
+        "lookup_provider_ids": [
+          "tmdb",
+          "imdb"
+        ],
+        "lookup_images": true
+      }
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "api",
+      "title": "TheSportsDB API",
+      "description": "Leave the API key blank to use the free public key (123). Add a personal or Patreon API v1 key for faster rate limits and full season listings.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"api_key\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+      "required": false,
+      "admin_form": {
+        "submit_label": "Save API settings",
+        "fields": [
+          {
+            "key": "api_key",
+            "label": "API v1 Key (optional)",
+            "description": "Optional TheSportsDB API v1 key. Blank uses the free public key (123) at a conservative rate limit.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true
+          }
+        ]
+      }
+    },
+    {
+      "key": "options",
+      "title": "Metadata & artwork options",
+      "description": "Control spoiler handling, artwork fallbacks, filename-based enrichment below TMDB, and optional series mode.",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"include_results\":{\"type\":\"boolean\"},\"use_league_badge_as_logo\":{\"type\":\"boolean\"},\"use_thumb_as_backdrop_fallback\":{\"type\":\"boolean\"},\"match_by_filepath\":{\"type\":\"boolean\"},\"enable_series\":{\"type\":\"boolean\"}},\"additionalProperties\":false}",
+      "required": false,
+      "admin_form": {
+        "submit_label": "Save options",
+        "fields": [
+          {
+            "key": "include_results",
+            "label": "Include match results in overview (spoilers)",
+            "description": "Append TheSportsDB strResult text to event overviews. Leave off to keep event descriptions spoiler-free.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": false
+          },
+          {
+            "key": "use_league_badge_as_logo",
+            "label": "Use league badge as movie logo",
+            "description": "Supply the transparent league or promotion badge (strLeagueBadge) as the movie logo artwork.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "use_thumb_as_backdrop_fallback",
+            "label": "Fall back to event thumbnail as backdrop",
+            "description": "Use the 16:9 event thumbnail (strThumb) as a backdrop when an event has no dedicated fanart (strFanart).",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "match_by_filepath",
+            "label": "Match TMDB/IMDb sports movies by filename",
+            "description": "When placed below TMDB on a sports movie library, resolve already-identified movies from their folder and file names and attach the TheSportsDB event ID.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "enable_series",
+            "label": "Enable league series mode",
+            "description": "Allow matching sports leagues as TV series with year seasons and air-date labeled event episodes.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          }
+        ]
+      }
+    }
+  ]
+}
