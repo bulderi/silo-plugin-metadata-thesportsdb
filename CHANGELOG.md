@@ -3,6 +3,20 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.1 — 2026-12-13
+
+Maintenance and release-pipeline hardening release.
+
+- Deduplicated strict HTTP(S) URL validation in provider metadata, split
+  parser and sanitizer fuzz targets (`FuzzDecodeList`, `FuzzParseRetryAfter`,
+  `FuzzSanitizeHTTPError`), isolated the HTTPS→HTTP redirect scheme-downgrade
+  test, and switched generated `index.json` file mode to `0o644`.
+- Hardened CI, `Makefile`, and release workflows: isolated cold-`GOCACHE`
+  2-pass reproducibility verification, fixed a `SIGPIPE` bug in the release
+  `guard` job, enforced strict SemVer 2.0.0 tag validation and null-safe
+  `Makefile` version checks, aligned Go setup with `go.mod` and
+  `GOTOOLCHAIN=local`, and standardized on `ubuntu-latest` runners.
+
 ## 1.0.0 — 2026-12-13
 
 First stable release.
