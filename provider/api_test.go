@@ -48,6 +48,7 @@ func TestAPIClientRateLimitPauseAndRecovery(t *testing.T) {
 		WithHTTPClient(srv.Client()),
 		WithRateLimit(rate.Inf, 1),
 		WithClock(clock),
+		WithMaxInlineWait(0),
 	)
 
 	// First call hits HTTP 429 and sets a 30s pause.
@@ -327,5 +328,35 @@ func TestAPIClientRejectsNonDigitIDsWithoutNetwork(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("invalid IDs made %d network requests", hits.Load())
+	}
+}
+
+func TestAPIClientInlineWaitRespectsRequestDeadline(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(rate.Inf, 10),
+		WithMaxInlineWait(60*time.Second),
+	)
+
+	// Short deadline must fail fast with ErrRateLimited instead of blocking 30s.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := api.LookupEvent(ctx, "100300")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("LookupEvent() err = %v, want ErrRateLimited", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits = %d, want 1", hits.Load())
 	}
 }

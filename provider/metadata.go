@@ -79,8 +79,8 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 	}
 
 	var countries []string
-	if country := strings.TrimSpace(ev.StrCountry); country != "" && !strings.EqualFold(country, "worldwide") {
-		countries = []string{country}
+	if code := normalizeCountryCode(ev.StrCountry); code != "" {
+		countries = []string{code}
 	}
 
 	var videos []Video
@@ -194,8 +194,8 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 	}
 
 	var countries []string
-	if country := strings.TrimSpace(l.StrCountry); country != "" && !strings.EqualFold(country, "worldwide") {
-		countries = []string{country}
+	if code := normalizeCountryCode(l.StrCountry); code != "" {
+		countries = []string{code}
 	}
 
 	return &Result{
@@ -399,6 +399,84 @@ func sportGenres(sport string) []string {
 		return []string{"Sports"}
 	}
 	return []string{"Sports", sport}
+}
+
+var countryNameToISO2 = map[string]string{
+	"united states":        "US",
+	"usa":                  "US",
+	"united kingdom":       "GB",
+	"england":              "GB",
+	"scotland":             "GB",
+	"wales":                "GB",
+	"northern ireland":     "GB",
+	"canada":               "CA",
+	"brazil":               "BR",
+	"australia":            "AU",
+	"new zealand":          "NZ",
+	"saudi arabia":         "SA",
+	"united arab emirates": "AE",
+	"uae":                  "AE",
+	"qatar":                "QA",
+	"bahrain":              "BH",
+	"france":               "FR",
+	"germany":              "DE",
+	"ireland":              "IE",
+	"japan":                "JP",
+	"china":                "CN",
+	"singapore":            "SG",
+	"south korea":          "KR",
+	"mexico":               "MX",
+	"netherlands":          "NL",
+	"poland":               "PL",
+	"sweden":               "SE",
+	"denmark":              "DK",
+	"norway":               "NO",
+	"finland":              "FI",
+	"spain":                "ES",
+	"italy":                "IT",
+	"portugal":             "PT",
+	"belgium":              "BE",
+	"switzerland":          "CH",
+	"austria":              "AT",
+	"czech republic":       "CZ",
+	"czechia":              "CZ",
+	"russia":               "RU",
+	"ukraine":              "UA",
+	"kazakhstan":           "KZ",
+	"azerbaijan":           "AZ",
+	"south africa":         "ZA",
+	"argentina":            "AR",
+	"chile":                "CL",
+	"colombia":             "CO",
+	"uruguay":              "UY",
+	"thailand":             "TH",
+	"philippines":          "PH",
+	"macau":                "MO",
+	"macao":                "MO",
+	"hong kong":            "HK",
+	"monaco":               "MC",
+	"croatia":              "HR",
+	"serbia":               "RS",
+	"turkey":               "TR",
+	"india":                "IN",
+	"indonesia":            "ID",
+	"malaysia":             "MY",
+}
+
+// normalizeCountryCode maps TheSportsDB country names to ISO 3166-1 alpha-2
+// codes so they deduplicate cleanly alongside TMDB country codes.
+func normalizeCountryCode(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.EqualFold(s, "worldwide") || strings.EqualFold(s, "international") {
+		return ""
+	}
+	if len(s) == 2 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z' {
+		return s
+	}
+	if code, ok := countryNameToISO2[strings.ToLower(s)]; ok {
+		return code
+	}
+	return s
 }
 
 func eventKeywords(ev Event) []string {

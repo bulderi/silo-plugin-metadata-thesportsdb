@@ -238,6 +238,9 @@ func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing
 	if want := []string{"UFC"}; !reflect.DeepEqual(meta.Studios, want) {
 		t.Fatalf("Studios = %v, want %v", meta.Studios, want)
 	}
+	if want := []string{"US"}; !reflect.DeepEqual(meta.Countries, want) {
+		t.Fatalf("Countries = %v, want %v", meta.Countries, want)
+	}
 	if meta.BackdropURL != "https://r2.thesportsdb.com/images/media/event/fanart/ufc300.jpg" {
 		t.Fatalf("BackdropURL = %q", meta.BackdropURL)
 	}
