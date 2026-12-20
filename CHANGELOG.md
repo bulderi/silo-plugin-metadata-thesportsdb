@@ -3,6 +3,14 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.2 — 2026-12-20
+
+- Filename matching now skips automatic linking when multiple event IDs
+  share the highest score among the results, even if one has more artwork.
+  You can still select the event in manual search.
+- Manual search now sorts events by ID when their scores, artwork coverage,
+  and dates match, so tied results appear in a consistent order.
+
 ## 1.0.1 — 2026-12-13
 
 Maintenance and release-pipeline hardening release.
