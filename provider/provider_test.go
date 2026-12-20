@@ -678,3 +678,21 @@ func TestAmbiguousMovieFilePathKeepsManualSearch(t *testing.T) {
 		t.Errorf("Search() IDs = %v, want %v", got, want)
 	}
 }
+
+func TestRankEventMatchesOrdersTiesByID(t *testing.T) {
+	t.Parallel()
+
+	const title = "UFC 999 Alpha vs Beta"
+	a := Event{IDEvent: "701", StrEvent: title, DateEvent: "2030-01-01"}
+	b := a
+	b.IDEvent = "702"
+
+	// Exercise both input orders across repeated iterations of the deduplication map.
+	for range 100 {
+		ranked := rankEventMatches(title, 2030, []Event{a, b}, minSearchResultScore)
+		if len(ranked) != 2 || ranked[0].event.IDEvent != "701" || ranked[1].event.IDEvent != "702" {
+			t.Fatalf("input IDs [%s %s]: expected [701 702], got %+v", a.IDEvent, b.IDEvent, ranked)
+		}
+		a, b = b, a
+	}
+}
