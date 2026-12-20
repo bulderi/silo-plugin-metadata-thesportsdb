@@ -3,7 +3,7 @@
     {
       "manifest": {
         "plugin_id": "bulderi.thesportsdb",
-        "version": "1.0.1",
+        "version": "1.0.2",
         "silo_api_version": "v1",
         "supported_platforms": [
           {
@@ -130,30 +130,30 @@
         }
       },
       "repo_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb",
-      "checksums_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/checksums.txt",
+      "checksums_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/checksums.txt",
       "binaries": {
         "darwin/arm64": {
-          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin-darwin-arm64",
-          "checksum": "c63286db3c00489664efa322ffac712c09c52e494048ee3362865d4c1c0a6f3d"
+          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin-darwin-arm64",
+          "checksum": "167b8baa9354be0ce1e03c0722dd82ab32b80d445e0105dbed6e7cc2aea45100"
         },
         "freebsd/amd64": {
-          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin-freebsd-amd64",
-          "checksum": "f9b6b499cf64f3dd0883cf4a5567b0c84b969df0d80cc8070facd1954ca3baa0"
+          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin-freebsd-amd64",
+          "checksum": "2426a63f8b84225b079f49d0a7e7e614bda4ed09d3b1110369cbecc80eb82b9d"
         },
         "freebsd/arm64": {
-          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin-freebsd-arm64",
-          "checksum": "ff1c738b7098b6599ab0b3a419d87fcd431d5b87d75c00174f829dd5f07da365"
+          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin-freebsd-arm64",
+          "checksum": "72d6f1f3df5973ada5d6e80cd49493063028818daab3cddd425e37a7159b06d0"
         },
         "linux/amd64": {
-          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin-linux-amd64",
-          "checksum": "1a6efb3518a0916e24e2ae5e99d6c656bf357fe9b57e9a8c56ea49f5e410168a"
+          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin-linux-amd64",
+          "checksum": "57ead6358f10614effc7666164fef6bbf14f7a851e9bd5aa95380220c1cd5bae"
         },
         "linux/arm64": {
-          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin-linux-arm64",
-          "checksum": "3d8d9960683a5554a8130cc0859c0a75f5a0a6878c30ae64b6c89eb03536cc22"
+          "url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin-linux-arm64",
+          "checksum": "a8ada27f5a63438edef6c6a965be5e729d2814feac08a918aa11e146b95753aa"
         }
       },
-      "bundle_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.1/plugin.sigstore.json"
+      "bundle_url": "https://github.com/bulderi/silo-plugin-metadata-thesportsdb/releases/download/v1.0.2/plugin.sigstore.json"
     }
   ]
 }
