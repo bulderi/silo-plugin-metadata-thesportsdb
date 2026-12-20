@@ -68,13 +68,16 @@ func rankEventMatches(queryTitle string, queryYear int, candidates []Event, minS
 		if ranked[i].score != ranked[j].score {
 			return ranked[i].score > ranked[j].score
 		}
-		// Tie-break: prefer events with richer artwork, then newer date.
+		// Tie-break: prefer richer artwork, then newer dates, then stable ID order.
 		ai := eventArtworkRichness(ranked[i].event)
 		aj := eventArtworkRichness(ranked[j].event)
 		if ai != aj {
 			return ai > aj
 		}
-		return ranked[i].event.DateEvent > ranked[j].event.DateEvent
+		if ranked[i].event.DateEvent != ranked[j].event.DateEvent {
+			return ranked[i].event.DateEvent > ranked[j].event.DateEvent
+		}
+		return strings.TrimSpace(ranked[i].event.IDEvent) < strings.TrimSpace(ranked[j].event.IDEvent)
 	})
 	return ranked
 }

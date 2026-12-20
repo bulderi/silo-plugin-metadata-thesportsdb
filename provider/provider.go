@@ -194,7 +194,8 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 	if err != nil {
 		return nil, err
 	}
-	if len(ranked) == 0 {
+	// Ranking deduplicates IDs. Search tie-breakers cannot identify the file.
+	if len(ranked) == 0 || (len(ranked) > 1 && ranked[0].score == ranked[1].score) {
 		return nil, nil
 	}
 	c.recordExternalEventIDs(req.ProviderIDs, ranked[0].event.IDEvent)

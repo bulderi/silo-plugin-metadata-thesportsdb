@@ -638,3 +638,43 @@ func TestSanitizeArtworkURLAndYouTubeNegativeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestAmbiguousMovieFilePathKeepsManualSearch(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	const title = "UFC 999 Alpha vs Beta"
+	a := Event{IDEvent: "701", StrEvent: title, DateEvent: "2030-01-01"}
+	b, c := a, a
+	b.IDEvent = "702"
+	c.IDEvent = "703"
+	c.StrPoster = "https://example.com/poster.jpg"
+	fake.season["4443:2030"] = []Event{b, a, c}
+	client := fake.client(DefaultConfig())
+	ctx := t.Context()
+	ids := map[string]string{"tmdb": "999999"}
+
+	meta, err := client.GetMetadata(ctx, MetadataRequest{
+		ItemType:    "movie",
+		ProviderIDs: ids,
+		FilePath:    "/sports/UFC 999 Alpha vs Beta (2030)/UFC.999.Alpha.vs.Beta.2030.mkv",
+	})
+	if err != nil || meta != nil {
+		t.Errorf("GetMetadata() = (%+v, %v), want no match", meta, err)
+	}
+	if id := client.resolveExternalEventID(ids); id != "" {
+		t.Errorf("cached ambiguous event ID %q", id)
+	}
+
+	results, err := client.Search(ctx, SearchRequest{ItemType: "movie", Query: title, Year: 2030})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, result := range results {
+		got = append(got, result.ProviderID)
+	}
+	if want := []string{"703", "701", "702"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Search() IDs = %v, want %v", got, want)
+	}
+}
