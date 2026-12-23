@@ -282,9 +282,17 @@ func significantTokens(s string) []string {
 	return out
 }
 
-// distinct removes repeated tokens in place. Titles are short enough that a
-// linear scan beats a set.
+// distinct removes repeated tokens in place. A linear scan beats a set for real
+// titles; the set keeps absurdly long ones from taking quadratic time.
 func distinct(tokens []string) []string {
+	if len(tokens) > 64 {
+		seen := make(map[string]bool, len(tokens))
+		return slices.DeleteFunc(tokens, func(tok string) bool {
+			repeated := seen[tok]
+			seen[tok] = true
+			return repeated
+		})
+	}
 	out := tokens[:0]
 	for _, tok := range tokens {
 		if !slices.Contains(out, tok) {
