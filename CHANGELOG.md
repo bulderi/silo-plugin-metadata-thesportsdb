@@ -3,6 +3,21 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.3 — 2026-12-23
+
+- Titles matched through a season list now get their description, city, fanart,
+  banner, and square art right away instead of after a later refresh. Season
+  lists omit those fields, so each such match costs one more API request.
+- A lookup shared by several titles no longer fails for all of them when the
+  request that started it is canceled, and an API key change no longer caches
+  an answer fetched with the old key.
+- The plugin reports person lookup as unsupported instead of returning an empty
+  answer, which Silo recorded as an unknown person.
+- Taglines no longer show a double comma after some cities.
+- Matching a file against a cached season list is more than 100 times faster,
+  and a full cache no longer slows down every new entry. Request pacing is
+  unchanged.
+
 ## 1.0.2 — 2026-12-20
 
 - Filename matching now skips automatic linking when multiple event IDs
