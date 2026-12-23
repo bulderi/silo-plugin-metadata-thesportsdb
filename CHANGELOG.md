@@ -3,6 +3,13 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.4 — 2026-12-23
+
+- A malformed or malicious API response can no longer use up the server's
+  memory or keep a CPU core busy for a long time. The plugin refuses lists with
+  more than 20,000 items and keeps at most 100 alternate names per league.
+- Error messages now hide a personal API key however a server encodes it.
+
 ## 1.0.3 — 2026-12-23
 
 - Titles matched through a season list now get their description, city, fanart,
