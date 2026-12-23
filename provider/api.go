@@ -8,11 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/time/rate"
 )
@@ -536,21 +537,33 @@ func sanitizeHTTPError(err error, apiKey string) string {
 		}
 		err = ue.Err
 	}
-	msg := err.Error()
-	if apiKey != "" && apiKey != FreeAPIKey {
-		// Redact longest encoded forms first so keys containing '%', '+', or
-		// spaces cannot leave partial escape sequences behind.
-		variants := []string{url.PathEscape(apiKey), url.QueryEscape(apiKey), apiKey}
-		slices.SortFunc(variants, func(a, b string) int {
-			return len(b) - len(a)
-		})
-		for _, v := range variants {
-			if v != "" {
-				msg = strings.ReplaceAll(msg, v, "<redacted>")
-			}
-		}
+	if apiKey == "" || apiKey == FreeAPIKey {
+		return err.Error()
 	}
-	return msg
+	if len(apiKey) > 1024 || !utf8.ValidString(apiKey) { // No real key.
+		return "details withheld"
+	}
+	return keyPattern(apiKey).ReplaceAllLiteralString(err.Error(), "<redacted>")
+}
+
+// keyPattern matches apiKey with any of its characters percent-encoded or
+// escaped by %q, in any letter case. Go's HTTP errors quote what the server
+// sent, so the server decides how a key it echoes is written.
+func keyPattern(apiKey string) *regexp.Regexp {
+	var b strings.Builder
+	b.WriteString("(?i)")
+	for _, r := range apiKey {
+		char := string(r)
+		b.WriteString(`(?:\\?` + regexp.QuoteMeta(char) + "|")
+		if r == ' ' {
+			b.WriteString(`\+|`)
+		}
+		for _, octet := range []byte(char) {
+			fmt.Fprintf(&b, "%%%02x", octet)
+		}
+		b.WriteByte(')')
+	}
+	return regexp.MustCompile(b.String())
 }
 
 func looksLikeInvalidKey(body []byte) bool {

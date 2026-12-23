@@ -807,6 +807,64 @@ func TestSanitizeHTTPErrorRedactsEncodedAndNestedKeys(t *testing.T) {
 	}
 }
 
+// Go's HTTP errors quote what the server sent, so a server that echoes the key
+// chooses how it is encoded.
+func TestAPIErrorsRedactKeyHoweverServerEncodesIt(t *testing.T) {
+	t.Parallel()
+
+	percentEncoded := func(s, format string) string {
+		var b strings.Builder
+		for i := range len(s) {
+			fmt.Fprintf(&b, format, s[i])
+		}
+		return b.String()
+	}
+	for _, key := range []string{"98765432", "ab/cd+ef secret", `quo"te\slash`, "nyckel-åäö"} {
+		for form, echo := range map[string]string{
+			"raw":               key,
+			"path escaped":      url.PathEscape(key),
+			"query escaped":     url.QueryEscape(key),
+			"lowercase escapes": strings.ToLower(url.PathEscape(key)),
+			"all lowercase hex": percentEncoded(key, "%%%02x"),
+			"all uppercase hex": percentEncoded(key, "%%%02X"),
+			"uppercase":         strings.ToUpper(key),
+		} {
+			t.Run(key+"/"+form, func(t *testing.T) {
+				t.Parallel()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Location", "http://[invalid/"+echo+"/end")
+					w.WriteHeader(http.StatusFound)
+				}))
+				t.Cleanup(srv.Close)
+				api := NewAPIClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRateLimit(rate.Inf, 1))
+				api.SetAPIKey(key)
+
+				_, err := api.LookupEvent(context.Background(), "100300")
+				if !errors.Is(err, ErrUnavailable) {
+					t.Fatalf("LookupEvent() err = %v, want ErrUnavailable", err)
+				}
+				if !strings.Contains(err.Error(), "/<redacted>/end") {
+					t.Errorf("key is not redacted in %q", err)
+				}
+			})
+		}
+	}
+}
+
+func TestSanitizeHTTPErrorWithholdsMessageForUnusableKey(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{strings.Repeat("long key ", 1000), "not utf-8 \xed"} {
+		if got := sanitizeHTTPError(errors.New("bad header "+key), key); strings.Contains(got, key[:5]) {
+			t.Errorf("sanitizeHTTPError() leaked a %d byte key", len(key))
+		}
+	}
+	longest := strings.Repeat("é", 512)
+	if got := sanitizeHTTPError(errors.New("bad header "+longest), longest); got != "bad header <redacted>" {
+		t.Errorf("sanitizeHTTPError() with a 1024 byte key = %q", got)
+	}
+}
+
 func TestParseRetryAfterCapsOverflow(t *testing.T) {
 	t.Parallel()
 
