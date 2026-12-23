@@ -19,7 +19,7 @@ const (
 // standalone sporting event movies and optional league TV series.
 type Client struct {
 	api             *APIClient
-	externalToEvent *ttlCache[string, string]
+	externalToEvent *ttlCache[string]
 	userAgent       string
 
 	mu  sync.RWMutex
@@ -68,7 +68,7 @@ func NewClient(opts ...ClientOption) *Client {
 	if c.userAgent != "" {
 		c.api.SetUserAgent(c.userAgent)
 	}
-	c.externalToEvent = newTTLCache[string, string](externalIDMapMaxSize, c.api.now)
+	c.externalToEvent = newTTLCache[string](externalIDMapMaxSize, externalIDMapTTL, c.api.now)
 	c.api.SetAPIKey(c.cfg.EffectiveAPIKey())
 	return c
 }
@@ -413,7 +413,7 @@ func (c *Client) recordExternalEventIDs(ids map[string]string, eventID string) {
 	eventID = strings.TrimSpace(eventID)
 	for _, key := range []string{"tmdb", "imdb"} {
 		if val := strings.ToLower(strings.TrimSpace(ids[key])); val != "" {
-			c.externalToEvent.Set(key+":"+val, eventID, externalIDMapTTL)
+			c.externalToEvent.Set(key+":"+val, eventID)
 		}
 	}
 }

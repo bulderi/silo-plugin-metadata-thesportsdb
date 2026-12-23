@@ -68,12 +68,12 @@ type APIClient struct {
 	customLimiter bool
 	pauseUntil    time.Time
 
-	eventsByID    *cachedFlight[*Event]
-	searchByKey   *cachedFlight[[]Event]
-	seasonEvents  *cachedFlight[[]Event]
-	leaguesByID   *cachedFlight[*League]
-	leagueSeasons *cachedFlight[[]SeasonEntry]
-	allLeagues    *cachedFlight[[]LeagueSummary]
+	eventsByID    *ttlCache[*Event]
+	searchByKey   *ttlCache[[]Event]
+	seasonEvents  *ttlCache[[]Event]
+	leaguesByID   *ttlCache[*League]
+	leagueSeasons *ttlCache[[]SeasonEntry]
+	allLeagues    *ttlCache[[]LeagueSummary]
 }
 
 // APIOption customizes an APIClient (mainly for testing).
@@ -162,12 +162,12 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 		}
 	}
 	c.installRedirectGuard()
-	c.eventsByID = newCachedFlight[*Event](eventCacheMaxSize, c.now)
-	c.searchByKey = newCachedFlight[[]Event](searchCacheMaxSize, c.now)
-	c.seasonEvents = newCachedFlight[[]Event](seasonCacheMaxSize, c.now)
-	c.leaguesByID = newCachedFlight[*League](leagueCacheMaxSize, c.now)
-	c.leagueSeasons = newCachedFlight[[]SeasonEntry](seasonsCacheMaxSize, c.now)
-	c.allLeagues = newCachedFlight[[]LeagueSummary](4, c.now)
+	c.eventsByID = newTTLCache[*Event](eventCacheMaxSize, eventCacheTTL, c.now)
+	c.searchByKey = newTTLCache[[]Event](searchCacheMaxSize, searchCacheTTL, c.now)
+	c.seasonEvents = newTTLCache[[]Event](seasonCacheMaxSize, seasonCacheTTL, c.now)
+	c.leaguesByID = newTTLCache[*League](leagueCacheMaxSize, leagueCacheTTL, c.now)
+	c.leagueSeasons = newTTLCache[[]SeasonEntry](seasonsCacheMaxSize, leagueCacheTTL, c.now)
+	c.allLeagues = newTTLCache[[]LeagueSummary](1, allLeaguesCacheTTL, c.now)
 	return c
 }
 
@@ -249,7 +249,7 @@ func (c *APIClient) SearchEvents(ctx context.Context, query, season string) ([]E
 		return nil, nil
 	}
 	cacheKey := strings.ToLower(q) + "|" + s
-	events, err := c.searchByKey.Load(ctx, cacheKey, searchCacheTTL, func() ([]Event, error) {
+	events, err := c.searchByKey.Load(ctx, cacheKey, func() ([]Event, error) {
 		params := url.Values{"e": {q}}
 		if s != "" {
 			params.Set("s", s)
@@ -273,7 +273,7 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	ev, err := c.eventsByID.Load(ctx, id, eventCacheTTL, func() (*Event, error) {
+	ev, err := c.eventsByID.Load(ctx, id, func() (*Event, error) {
 		events, err := fetchList[Event](ctx, c, "lookupevent.php", url.Values{"id": {id}}, "events")
 		if err != nil || len(events) == 0 {
 			return nil, err
@@ -298,7 +298,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 		return nil, nil
 	}
 	cacheKey := id + ":" + s
-	events, err := c.seasonEvents.Load(ctx, cacheKey, seasonCacheTTL, func() ([]Event, error) {
+	events, err := c.seasonEvents.Load(ctx, cacheKey, func() ([]Event, error) {
 		return fetchList[Event](ctx, c, "eventsseason.php", url.Values{"id": {id}, "s": {s}}, "events")
 	})
 	if err != nil {
@@ -313,7 +313,7 @@ func (c *APIClient) LookupLeague(ctx context.Context, leagueID string) (*League,
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	league, err := c.leaguesByID.Load(ctx, id, leagueCacheTTL, func() (*League, error) {
+	league, err := c.leaguesByID.Load(ctx, id, func() (*League, error) {
 		leagues, err := fetchList[League](ctx, c, "lookupleague.php", url.Values{"id": {id}}, "leagues")
 		if err != nil || len(leagues) == 0 {
 			return nil, err
@@ -332,7 +332,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 	if !isDigitsOnly(id) {
 		return nil, nil
 	}
-	seasons, err := c.leagueSeasons.Load(ctx, id, leagueCacheTTL, func() ([]SeasonEntry, error) {
+	seasons, err := c.leagueSeasons.Load(ctx, id, func() ([]SeasonEntry, error) {
 		return fetchList[SeasonEntry](ctx, c, "search_all_seasons.php", url.Values{"id": {id}}, "seasons")
 	})
 	if err != nil {
@@ -343,7 +343,7 @@ func (c *APIClient) LeagueSeasons(ctx context.Context, leagueID string) ([]Seaso
 
 // AllLeagues queries all_leagues.php and caches the result for 24 hours.
 func (c *APIClient) AllLeagues(ctx context.Context) ([]LeagueSummary, error) {
-	leagues, err := c.allLeagues.Load(ctx, "all", allLeaguesCacheTTL, func() ([]LeagueSummary, error) {
+	leagues, err := c.allLeagues.Load(ctx, "all", func() ([]LeagueSummary, error) {
 		return fetchList[LeagueSummary](ctx, c, "all_leagues.php", nil, "leagues")
 	})
 	if err != nil {
@@ -364,7 +364,7 @@ func (c *APIClient) cacheEvents(events []Event) {
 	for i := range events {
 		if id := strings.TrimSpace(events[i].IDEvent); isDigitsOnly(id) {
 			ev := events[i]
-			c.eventsByID.Set(id, &ev, eventCacheTTL)
+			c.eventsByID.Set(id, &ev)
 		}
 	}
 }

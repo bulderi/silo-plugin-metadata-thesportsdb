@@ -224,15 +224,15 @@ func BenchmarkParseFilePath(b *testing.B) {
 // BenchmarkCacheSetFull inserts into a cache at capacity, where every insert
 // evicts.
 func BenchmarkCacheSetFull(b *testing.B) {
-	cache := newTTLCache[string, int](eventCacheMaxSize, time.Now)
+	cache := newTTLCache[int](eventCacheMaxSize, eventCacheTTL, time.Now)
 	keys := make([]string, 2*eventCacheMaxSize)
 	for i := range keys {
 		keys[i] = strconv.Itoa(i)
-		cache.Set(keys[i], i, eventCacheTTL)
+		cache.Set(keys[i], i)
 	}
 	i := 0
 	for b.Loop() {
-		cache.Set(keys[i%len(keys)], i, eventCacheTTL)
+		cache.Set(keys[i%len(keys)], i)
 		i++
 	}
 }
