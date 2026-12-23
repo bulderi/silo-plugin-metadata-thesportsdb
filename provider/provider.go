@@ -115,8 +115,8 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) ([]SearchResult,
 		return []SearchResult{eventToSearchResult(*ev)}, nil
 	}
 
-	query := strings.TrimSpace(req.Query)
-	if query == "" || isAuxiliaryEvent(query) {
+	query := parseTitle(req.Query)
+	if query.auxiliary {
 		return nil, nil
 	}
 
@@ -129,7 +129,7 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) ([]SearchResult,
 	}
 	out := make([]SearchResult, len(ranked))
 	for i, item := range ranked {
-		out[i] = eventToSearchResult(item.event)
+		out[i] = eventToSearchResult(item.event.Event)
 	}
 	return out, nil
 }
@@ -198,7 +198,7 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 	if len(ranked) == 0 || (len(ranked) > 1 && ranked[0].score == ranked[1].score) {
 		return nil, nil
 	}
-	matched := ranked[0].event
+	matched := ranked[0].event.Event
 	c.recordExternalEventIDs(req.ProviderIDs, matched.IDEvent)
 	// A match from a season list lacks artwork and text. If the full event is out
 	// of reach right now, the partial one still attaches the ID, and the next
@@ -350,14 +350,14 @@ func (c *Client) getSeriesMetadata(ctx context.Context, leagueID string) (*Resul
 
 // searchMovieEvents combines season-list caching and bounded searchevents.php
 // queries to resolve an event with minimal upstream requests.
-func (c *Client) searchMovieEvents(ctx context.Context, title string, year int, cfg Config, minScore float64) ([]scoredEvent, error) {
+func (c *Client) searchMovieEvents(ctx context.Context, title eventTitle, year int, cfg Config, minScore float64) ([]scoredEvent, error) {
 	leagueID := inferKnownLeagueID(title)
 	seasonStr := ""
 	if year >= 1900 && year <= 2099 {
 		seasonStr = strconv.Itoa(year)
 	}
 
-	var collected []Event
+	var collected []*matchEvent
 
 	// 1. For known leagues (UFC, Boxing) with a year, check/fetch eventsseason.php
 	// first. With a Patreon key this caches the entire year in 1 call; even on the
@@ -377,17 +377,12 @@ func (c *Client) searchMovieEvents(ctx context.Context, title string, year int, 
 	// 2. Fall through to searchevents.php (covers events beyond the free tier's
 	// 15-event season cap as well as all other sports/leagues), stopping as soon
 	// as a high-confidence match is found.
-	queries := buildSearchQueries(title, year)
+	queries := buildSearchQueries(title, seasonStr)
 	limit := maxSearchAttempts
-	if cfg.IsFreeKey() {
-		if np, isNumbered := extractNumberedPrefix(foldDiacritics(title)); isNumbered && !np.isFractional() {
-			limit = 2
-		}
+	if card := title.writtenCard(); cfg.IsFreeKey() && card != (numberedCard{}) && !card.isFractional() {
+		limit = 2
 	}
-	if len(queries) > limit {
-		queries = queries[:limit]
-	}
-	for _, q := range queries {
+	for _, q := range queries[:min(limit, len(queries))] {
 		events, err := c.api.SearchEvents(ctx, q.Query, q.Season)
 		if err != nil {
 			// If we already found a usable candidate before hitting a transient

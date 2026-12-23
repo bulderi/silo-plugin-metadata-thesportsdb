@@ -1,7 +1,9 @@
 package provider
 
 import (
-	"sort"
+	"cmp"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,42 +19,59 @@ const (
 	earlyStopScore = 0.90
 )
 
+// matchEvent is an event with the derived values that scoring compares.
+type matchEvent struct {
+	Event
+	title     eventTitle
+	alternate normalizedText
+	year      int
+}
+
+func newMatchEvent(ev Event) *matchEvent {
+	return &matchEvent{
+		Event:     ev,
+		title:     parseTitle(ev.StrEvent),
+		alternate: normalizeText(ev.StrEventAlternate),
+		year:      eventYear(ev),
+	}
+}
+
 type scoredEvent struct {
-	event Event
+	event *matchEvent
 	score float64
 }
 
-var matchStopWords = map[string]struct{}{
-	"the":   {},
-	"of":    {},
-	"and":   {},
-	"vs":    {},
-	"in":    {},
-	"on":    {},
-	"at":    {},
-	"for":   {},
-	"live":  {},
-	"ppv":   {},
-	"event": {},
-	"main":  {},
-	"card":  {},
-	"fight": {},
-	"night": {},
-	"jr":    {},
-	"sr":    {},
+var matchStopWords = map[string]bool{
+	"the":   true,
+	"of":    true,
+	"and":   true,
+	"vs":    true,
+	"in":    true,
+	"on":    true,
+	"at":    true,
+	"for":   true,
+	"live":  true,
+	"ppv":   true,
+	"event": true,
+	"main":  true,
+	"card":  true,
+	"fight": true,
+	"night": true,
+	"jr":    true,
+	"sr":    true,
 }
 
-// rankEventMatches scores and deduplicates candidate events against (queryTitle,
-// queryYear), returning those meeting minScore ordered best-first.
-func rankEventMatches(queryTitle string, queryYear int, candidates []Event, minScore float64) []scoredEvent {
-	bestByID := make(map[string]scoredEvent, len(candidates))
+// rankEventMatches scores and deduplicates candidate events against query and
+// year, returning those meeting minScore ordered best-first.
+func rankEventMatches(query eventTitle, year int, candidates []*matchEvent, minScore float64) []scoredEvent {
+	bestByID := make(map[string]scoredEvent)
 	for _, ev := range candidates {
-		id := strings.TrimSpace(ev.IDEvent)
-		if !isDigitsOnly(id) || strings.TrimSpace(ev.StrEvent) == "" {
+		score, ok := scoreEventMatch(&query, year, ev)
+		if !ok || score < minScore {
 			continue
 		}
-		score, ok := scoreEventMatch(queryTitle, queryYear, ev)
-		if !ok || score < minScore {
+		id := strings.TrimSpace(ev.IDEvent)
+		if !isDigitsOnly(id) {
 			continue
 		}
 		if prev, exists := bestByID[id]; !exists || score > prev.score {
@@ -60,80 +79,57 @@ func rankEventMatches(queryTitle string, queryYear int, candidates []Event, minS
 		}
 	}
 
-	ranked := make([]scoredEvent, 0, len(bestByID))
-	for _, item := range bestByID {
-		ranked = append(ranked, item)
-	}
-	sort.SliceStable(ranked, func(i, j int) bool {
-		if ranked[i].score != ranked[j].score {
-			return ranked[i].score > ranked[j].score
-		}
+	return slices.SortedFunc(maps.Values(bestByID), func(a, b scoredEvent) int {
 		// Tie-break: prefer richer artwork, then newer dates, then stable ID order.
-		ai := eventArtworkRichness(ranked[i].event)
-		aj := eventArtworkRichness(ranked[j].event)
-		if ai != aj {
-			return ai > aj
-		}
-		if ranked[i].event.DateEvent != ranked[j].event.DateEvent {
-			return ranked[i].event.DateEvent > ranked[j].event.DateEvent
-		}
-		return strings.TrimSpace(ranked[i].event.IDEvent) < strings.TrimSpace(ranked[j].event.IDEvent)
+		return cmp.Or(
+			cmp.Compare(b.score, a.score),
+			cmp.Compare(eventArtworkRichness(b.event.Event), eventArtworkRichness(a.event.Event)),
+			cmp.Compare(b.event.DateEvent, a.event.DateEvent),
+			cmp.Compare(strings.TrimSpace(a.event.IDEvent), strings.TrimSpace(b.event.IDEvent)),
+		)
 	})
-	return ranked
 }
 
-// scoreEventMatch computes a [0, 1] confidence score for matching queryTitle
-// (and optional queryYear) to a TheSportsDB event.
-func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool) {
-	qComp := normalizeComparable(queryTitle)
-	eComp := normalizeComparable(ev.StrEvent)
-	if qComp == "" || eComp == "" {
-		return 0, false
-	}
-	if isAuxiliaryEvent(queryTitle) != isAuxiliaryEvent(ev.StrEvent) {
+// scoreEventMatch computes a [0, 1] confidence score for matching a query title
+// (and optional year) to a TheSportsDB event.
+func scoreEventMatch(q *eventTitle, queryYear int, ev *matchEvent) (float64, bool) {
+	e := &ev.title
+	if q.text == "" || e.text == "" || q.auxiliary != e.auxiliary {
 		return 0, false
 	}
 
-	evYear := eventYear(ev)
 	yearBonus := 0.0
-	if queryYear > 0 && evYear > 0 {
-		delta := absInt(queryYear - evYear)
-		if delta > 1 {
+	if queryYear > 0 && ev.year > 0 {
+		switch queryYear - ev.year {
+		case 0:
+			yearBonus = 0.05
+		case 1, -1:
+			yearBonus = -0.08
+		default:
 			return 0, false
 		}
-		if delta == 0 {
-			yearBonus = 0.05
-		} else {
-			yearBonus = -0.08
-		}
 	}
-
-	qPrefix, qHasPrefix := extractNumberedPrefix(qComp)
-	ePrefix, eHasPrefix := extractNumberedPrefix(eComp)
 
 	// Hard guard on numbered promotion events: UFC 334 must never match UFC 335
 	// or UFC Fight Night 334.
-	if qHasPrefix && eHasPrefix {
-		if qPrefix.Promotion != ePrefix.Promotion || qPrefix.Number != ePrefix.Number {
-			return 0, false
-		}
+	qNumbered, eNumbered := q.card != numberedCard{}, e.card != numberedCard{}
+	if qNumbered && eNumbered && q.card != e.card {
+		return 0, false
 	}
 
 	// Exact normalized title match (also check alternate event title if set).
-	altComp := normalizeComparable(ev.StrEventAlternate)
-	if qComp == eComp || (altComp != "" && qComp == altComp) {
+	if q.text == e.text || q.text == ev.alternate.text {
 		return clampScore(0.97 + yearBonus), true
 	}
 
-	qMatch, qHasVS := splitMatchup(qComp)
-	eMatch, eHasVS := splitMatchup(eComp)
+	qHasVS, eHasVS := q.matchup.left.name != "", e.matchup.left.name != ""
 
 	// Exact numbered promotion + number match (e.g. "UFC 334" or
 	// "UFC Fight Night 293 Cortes Acosta vs Walker").
-	if qHasPrefix && eHasPrefix && qPrefix.Promotion == ePrefix.Promotion && qPrefix.Number == ePrefix.Number {
+	if qNumbered && eNumbered {
 		score := 0.90 + yearBonus
 		if qHasVS && eHasVS {
-			leftOK, rightOK := matchupSidesOverlap(qMatch, eMatch)
+			leftOK, rightOK := matchupSidesOverlap(&q.matchup, &e.matchup)
 			switch {
 			case leftOK && rightOK:
 				score += 0.08
@@ -142,7 +138,7 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 				score += 0.02
 			default:
 				// Completely different fighters on a numbered event without year confirmation.
-				if queryYear == 0 || evYear != queryYear {
+				if queryYear == 0 || ev.year != queryYear {
 					score -= 0.15
 				}
 			}
@@ -158,18 +154,18 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 		if !eHasVS {
 			return 0, false
 		}
-		leftOK, rightOK := matchupSidesOverlap(qMatch, eMatch)
+		leftOK, rightOK := matchupSidesOverlap(&q.matchup, &e.matchup)
 		if !leftOK || !rightOK {
 			// Both fighters must match — prevents "Jake Paul vs Mike Tyson" from
 			// matching "Jake Paul vs Cedric Doumbe".
 			return 0, false
 		}
 		score := 0.84 + yearBonus
-		if qMatch.Sequel != "" || eMatch.Sequel != "" {
+		if q.matchup.sequel != "" || e.matchup.sequel != "" {
 			switch {
-			case qMatch.Sequel == eMatch.Sequel:
+			case q.matchup.sequel == e.matchup.sequel:
 				score += 0.06
-			case queryYear > 0 && evYear == queryYear:
+			case queryYear > 0 && ev.year == queryYear:
 				// Exact year confirms which fight in a series when one side omitted "2".
 				score -= 0.02
 			default:
@@ -178,8 +174,7 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 			}
 		}
 		// Add token similarity boost for full-name agreement.
-		sim := tokenSimilarity(qComp, eComp)
-		score += 0.10 * sim
+		score += 0.10 * tokenSimilarity(q.tokens, e.tokens)
 		return clampScore(score), true
 	}
 
@@ -189,45 +184,29 @@ func scoreEventMatch(queryTitle string, queryYear int, ev Event) (float64, bool)
 	// "UFC 17.5: Ultimate Brazil" -> "UFC Ultimate Brazil") are omitted on
 	// TheSportsDB, so allow an exact-year subtitle match when the candidate has
 	// no conflicting event number.
-	if qHasPrefix {
-		if qPrefix.isFractional() && !eHasPrefix && (queryYear == 0 || evYear == queryYear) {
-			if score, ok := scoreFractionalSubtitleMatch(qComp, qPrefix, eComp, queryYear); ok {
-				return score, true
-			}
+	if qNumbered {
+		if q.card.isFractional() && (queryYear == 0 || ev.year == queryYear) {
+			return scoreFractionalSubtitleMatch(q, e, queryYear)
 		}
 		return 0, false
 	}
 
 	// General sporting event (e.g. "Formula 1 Monaco Grand Prix").
-	sim := tokenSimilarity(qComp, eComp)
-	if altComp != "" {
-		if altSim := tokenSimilarity(qComp, altComp); altSim > sim {
-			sim = altSim
-		}
-	}
+	sim := max(tokenSimilarity(q.tokens, e.tokens), tokenSimilarity(q.tokens, ev.alternate.tokens))
 	if sim < 0.50 {
 		return 0, false
 	}
 	return clampScore(sim + yearBonus), true
 }
 
-func scoreFractionalSubtitleMatch(qComp string, qPrefix numberedPrefix, eComp string, year int) (float64, bool) {
-	sub := stripNumberedPrefix(qComp, qPrefix)
-	if sub == "" {
-		return 0, false
-	}
-	promoWords := strings.Fields(strings.ToLower(qPrefix.Display))
-	drop := append([]string{"1", "2", "3"}, promoWords...)
+func scoreFractionalSubtitleMatch(q, e *eventTitle, year int) (float64, bool) {
+	drop := append(strings.Fields(strings.ToLower(q.card.promotion)), "1", "2", "3")
 	if year > 0 {
 		drop = append(drop, strconv.Itoa(year))
 	}
-
-	cleanSub := stripTokens(sub, drop...)
-	cleanCand := stripTokens(eComp, drop...)
-	if cleanSub == "" || cleanCand == "" {
-		return 0, false
-	}
-	sim := tokenSimilarity(cleanSub, cleanCand)
+	sub := subtitleTokens(stripNumberedCard(q.text, q.card), drop)
+	cand := subtitleTokens(e.text, drop)
+	sim := tokenSimilarity(sub, cand)
 	if sim < 0.75 {
 		return 0, false
 	}
@@ -240,87 +219,60 @@ func scoreFractionalSubtitleMatch(qComp string, qPrefix numberedPrefix, eComp st
 	return clampScore(0.85 + 0.10*sim), true
 }
 
-func stripTokens(s string, drop ...string) string {
-	dropSet := make(map[string]struct{}, len(drop))
-	for _, d := range drop {
-		if d != "" {
-			dropSet[d] = struct{}{}
-		}
-	}
-	fields := strings.Fields(s)
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if _, skip := dropSet[f]; skip {
-			continue
-		}
-		out = append(out, f)
-	}
-	return strings.Join(out, " ")
+// subtitleTokens returns the distinct significant words of text without drop.
+func subtitleTokens(text string, drop []string) []string {
+	fields := slices.DeleteFunc(strings.Fields(text), func(f string) bool { return slices.Contains(drop, f) })
+	return distinct(significantTokens(strings.Join(fields, " ")))
 }
 
 // matchupSidesOverlap checks whether both sides of q match the two sides of e
 // in either order (A~X && B~Y, or A~Y && B~X).
-func matchupSidesOverlap(q, e matchup) (bool, bool) {
-	directL := fighterMatches(q.Left, e.Left)
-	directR := fighterMatches(q.Right, e.Right)
+func matchupSidesOverlap(q, e *matchup) (bool, bool) {
+	directL := fighterMatches(q.left.tokens, e.left.tokens)
+	directR := fighterMatches(q.right.tokens, e.right.tokens)
 	if directL && directR {
 		return true, true
 	}
-	swappedL := fighterMatches(q.Left, e.Right)
-	swappedR := fighterMatches(q.Right, e.Left)
+	swappedL := fighterMatches(q.left.tokens, e.right.tokens)
+	swappedR := fighterMatches(q.right.tokens, e.left.tokens)
 	if swappedL && swappedR {
 		return true, true
 	}
 	return directL || swappedL, directR || swappedR
 }
 
-func fighterMatches(a, b string) bool {
-	ta := significantTokens(a)
-	tb := significantTokens(b)
-	if len(ta) == 0 || len(tb) == 0 {
+func fighterMatches(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
 		return false
 	}
-	setB := make(map[string]struct{}, len(tb))
-	for _, tok := range tb {
-		setB[tok] = struct{}{}
-	}
 	// Surname-only query or candidate (e.g. "Fury" vs "Tyson Fury").
-	lastA := ta[len(ta)-1]
-	lastB := tb[len(tb)-1]
-	if len(ta) == 1 || len(tb) == 1 {
-		return lastA == lastB
+	sameSurname := a[len(a)-1] == b[len(b)-1]
+	if len(a) == 1 || len(b) == 1 {
+		return sameSurname
 	}
+	inB := func(tok string) bool { return slices.Contains(b, tok) }
 	// When both sides include given + family names, require surname agreement
 	// plus at least one other overlapping token so siblings (e.g. "Tyson Fury"
 	// vs "Tommy Fury", "Jake Paul" vs "Logan Paul") do not collide.
-	if lastA == lastB {
-		for _, tok := range ta[:len(ta)-1] {
-			if _, ok := setB[tok]; ok {
-				return true
-			}
-		}
-		return false
+	if sameSurname {
+		return slices.ContainsFunc(a[:len(a)-1], inB)
 	}
 	matched := 0
-	for _, tok := range ta {
-		if _, ok := setB[tok]; ok {
+	for _, tok := range a {
+		if inB(tok) {
 			matched++
 		}
 	}
-	return matched > 0 && matched == min(len(ta), len(tb))
+	return matched > 0 && matched == min(len(a), len(b))
 }
 
 func significantTokens(s string) []string {
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
-		if len(f) <= 1 {
-			continue
+		if len(f) > 1 && !matchStopWords[f] {
+			out = append(out, f)
 		}
-		if _, stop := matchStopWords[f]; stop {
-			continue
-		}
-		out = append(out, f)
 	}
 	if len(out) == 0 {
 		return fields
@@ -328,32 +280,32 @@ func significantTokens(s string) []string {
 	return out
 }
 
-func tokenSimilarity(a, b string) float64 {
-	ta := significantTokens(a)
-	tb := significantTokens(b)
-	if len(ta) == 0 || len(tb) == 0 {
-		return 0
+// distinct removes repeated tokens in place. Titles are short enough that a
+// linear scan beats a set.
+func distinct(tokens []string) []string {
+	out := tokens[:0]
+	for _, tok := range tokens {
+		if !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
 	}
-	setA := make(map[string]struct{}, len(ta))
-	for _, t := range ta {
-		setA[t] = struct{}{}
-	}
-	setB := make(map[string]struct{}, len(tb))
-	for _, t := range tb {
-		setB[t] = struct{}{}
-	}
+	return out
+}
+
+// tokenSimilarity blends query coverage with Jaccard similarity over two lists
+// of distinct tokens.
+func tokenSimilarity(a, b []string) float64 {
 	inter := 0
-	for t := range setA {
-		if _, ok := setB[t]; ok {
+	for _, tok := range a {
+		if slices.Contains(b, tok) {
 			inter++
 		}
 	}
 	if inter == 0 {
 		return 0
 	}
-	union := len(setA) + len(setB) - inter
-	coverage := float64(inter) / float64(len(setA))
-	jaccard := float64(inter) / float64(union)
+	coverage := float64(inter) / float64(len(a))
+	jaccard := float64(inter) / float64(len(a)+len(b)-inter)
 	return 0.6*coverage + 0.4*jaccard
 }
 
@@ -387,73 +339,66 @@ func eventArtworkRichness(ev Event) int {
 }
 
 func clampScore(s float64) float64 {
-	if s < 0 {
-		return 0
-	}
-	if s > 1 {
-		return 1
-	}
-	return s
+	return min(max(s, 0), 1)
 }
 
-func absInt(x int) int {
-	if x < 0 {
-		return -x
+// matchLeague is a league with its normalized primary and alternate names.
+type matchLeague struct {
+	LeagueSummary
+	names []normalizedText
+}
+
+func newMatchLeague(l LeagueSummary) matchLeague {
+	m := matchLeague{LeagueSummary: l, names: []normalizedText{normalizeText(l.StrLeague)}}
+	for alt := range strings.SplitSeq(l.StrLeagueAlternate, ",") {
+		m.names = append(m.names, normalizeText(alt))
 	}
-	return x
+	return m
 }
 
-type scoredLeague struct {
-	league LeagueSummary
-	score  float64
-}
-
-func rankLeagueMatches(query string, leagues []LeagueSummary, limit int) []LeagueSummary {
-	qComp := normalizeComparable(query)
-	if qComp == "" {
+func rankLeagueMatches(query string, leagues []matchLeague, limit int) []LeagueSummary {
+	type scoredLeague struct {
+		league *matchLeague
+		score  float64
+	}
+	q := normalizeText(query)
+	if q.text == "" {
 		return nil
 	}
 	var scored []scoredLeague
-	for _, l := range leagues {
-		if !isDigitsOnly(strings.TrimSpace(l.IDLeague)) {
-			continue
+	for i := range leagues {
+		l := &leagues[i]
+		best := 0.0
+		for _, name := range l.names {
+			best = max(best, scoreLeagueName(q, name))
 		}
-		best := scoreLeagueName(qComp, l.StrLeague)
-		for _, alt := range strings.Split(l.StrLeagueAlternate, ",") {
-			if s := scoreLeagueName(qComp, alt); s > best {
-				best = s
-			}
-		}
-		if best >= 0.55 {
+		if best >= 0.55 && isDigitsOnly(strings.TrimSpace(l.IDLeague)) {
 			scored = append(scored, scoredLeague{league: l, score: best})
 		}
 	}
-	sort.SliceStable(scored, func(i, j int) bool {
-		if scored[i].score != scored[j].score {
-			return scored[i].score > scored[j].score
-		}
-		return scored[i].league.StrLeague < scored[j].league.StrLeague
+	slices.SortStableFunc(scored, func(a, b scoredLeague) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.league.StrLeague, b.league.StrLeague))
 	})
-	if limit > 0 && len(scored) > limit {
-		scored = scored[:limit]
-	}
-	out := make([]LeagueSummary, len(scored))
-	for i, s := range scored {
-		out[i] = s.league
+	out := make([]LeagueSummary, min(len(scored), limit))
+	for i := range out {
+		out[i] = scored[i].league.LeagueSummary
 	}
 	return out
 }
 
-func scoreLeagueName(qComp, rawName string) float64 {
-	nComp := normalizeComparable(rawName)
-	if nComp == "" {
+func scoreLeagueName(q, name normalizedText) float64 {
+	switch {
+	case name.text == "":
 		return 0
-	}
-	if qComp == nComp {
-		return 1.0
-	}
-	if strings.HasPrefix(nComp, qComp+" ") || strings.HasPrefix(qComp, nComp+" ") {
+	case q.text == name.text:
+		return 1
+	case hasWordPrefix(name.text, q.text) || hasWordPrefix(q.text, name.text):
 		return 0.85
+	default:
+		return tokenSimilarity(q.tokens, name.tokens)
 	}
-	return tokenSimilarity(qComp, nComp)
+}
+
+func hasWordPrefix(s, prefix string) bool {
+	return len(s) > len(prefix) && s[len(prefix)] == ' ' && strings.HasPrefix(s, prefix)
 }

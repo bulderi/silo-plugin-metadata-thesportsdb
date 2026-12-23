@@ -729,7 +729,7 @@ func TestRankEventMatchesOrdersTiesByID(t *testing.T) {
 
 	// Exercise both input orders across repeated iterations of the deduplication map.
 	for range 100 {
-		ranked := rankEventMatches(title, 2030, []Event{a, b}, minSearchResultScore)
+		ranked := rankEventMatches(parseTitle(title), 2030, []*matchEvent{newMatchEvent(a), newMatchEvent(b)}, minSearchResultScore)
 		if len(ranked) != 2 || ranked[0].event.IDEvent != "701" || ranked[1].event.IDEvent != "702" {
 			t.Fatalf("input IDs [%s %s]: expected [701 702], got %+v", a.IDEvent, b.IDEvent, ranked)
 		}

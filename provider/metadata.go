@@ -1,7 +1,9 @@
 package provider
 
 import (
+	"cmp"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,10 +59,6 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 	}
 
 	overview := formatEventOverview(ev, cfg.IncludeResults)
-	overviewLang := ""
-	if overview != "" {
-		overviewLang = "en"
-	}
 
 	alt := strings.TrimSpace(ev.StrEventAlternate)
 	poster := firstArtworkURL(ev.StrPoster, ev.StrSquare)
@@ -99,7 +97,7 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 		TitleAliases:     eventTitleAliases(alt, title),
 		TitleLanguage:    "en",
 		Overview:         overview,
-		OverviewLanguage: overviewLang,
+		OverviewLanguage: englishUnlessEmpty(overview),
 		Tagline:          formatVenueTagline(ev.StrVenue, ev.StrCity, ev.StrCountry),
 		Year:             eventYear(ev),
 		ReleaseDate:      eventReleaseDate(ev),
@@ -228,10 +226,6 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 	aliases := alternateTitleAliases(l.StrLeagueAlternate, title)
 
 	overview := cleanText(l.StrDescriptionEN)
-	overviewLang := ""
-	if overview != "" {
-		overviewLang = "en"
-	}
 
 	year := leagueFormedYear(l)
 	firstAir := validISODate(l.DateFirstEvent)
@@ -249,7 +243,7 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 		TitleAliases:     aliases,
 		TitleLanguage:    "en",
 		Overview:         overview,
-		OverviewLanguage: overviewLang,
+		OverviewLanguage: englishUnlessEmpty(overview),
 		Year:             year,
 		FirstAirDate:     firstAir,
 		SeasonCount:      seasonCount,
@@ -305,30 +299,24 @@ func seasonsToResults(leagueID string, entries []SeasonEntry) []SeasonResult {
 	return out
 }
 
-func eventsToEpisodes(seasonNumber int, events []Event, cfg Config) []EpisodeResult {
-	sorted := make([]Event, 0, len(events))
-	for _, ev := range events {
-		if strings.TrimSpace(ev.IDEvent) == "" || strings.TrimSpace(ev.StrEvent) == "" {
-			continue
-		}
-		sorted = append(sorted, ev)
+func eventsToEpisodes(seasonNumber int, events []*matchEvent, cfg Config) []EpisodeResult {
+	type datedEvent struct {
+		*matchEvent
+		key string
 	}
-	sort.SliceStable(sorted, func(i, j int) bool {
-		di := eventSortKey(sorted[i])
-		dj := eventSortKey(sorted[j])
-		if di != dj {
-			return di < dj
+	sorted := make([]datedEvent, 0, len(events))
+	for _, ev := range events {
+		if strings.TrimSpace(ev.IDEvent) != "" && strings.TrimSpace(ev.StrEvent) != "" {
+			sorted = append(sorted, datedEvent{ev, eventSortKey(ev.Event)})
 		}
-		return sorted[i].IDEvent < sorted[j].IDEvent
+	}
+	slices.SortStableFunc(sorted, func(a, b datedEvent) int {
+		return cmp.Or(cmp.Compare(a.key, b.key), cmp.Compare(a.IDEvent, b.IDEvent))
 	})
 
 	out := make([]EpisodeResult, 0, len(sorted))
 	for i, ev := range sorted {
-		overview := formatEventOverview(ev, cfg.IncludeResults)
-		overviewLang := ""
-		if overview != "" {
-			overviewLang = "en"
-		}
+		overview := formatEventOverview(ev.Event, cfg.IncludeResults)
 		out = append(out, EpisodeResult{
 			ProviderID:       strings.TrimSpace(ev.IDEvent),
 			SeasonNumber:     seasonNumber,
@@ -336,12 +324,19 @@ func eventsToEpisodes(seasonNumber int, events []Event, cfg Config) []EpisodeRes
 			Title:            strings.TrimSpace(ev.StrEvent),
 			TitleLanguage:    "en",
 			Overview:         overview,
-			OverviewLanguage: overviewLang,
-			AirDate:          eventReleaseDate(ev),
+			OverviewLanguage: englishUnlessEmpty(overview),
+			AirDate:          eventReleaseDate(ev.Event),
 			StillURL:         firstArtworkURL(ev.StrThumb, ev.StrFanart, ev.StrPoster),
 		})
 	}
 	return out
+}
+
+func englishUnlessEmpty(text string) string {
+	if text == "" {
+		return ""
+	}
+	return "en"
 }
 
 func eventSortKey(ev Event) string {

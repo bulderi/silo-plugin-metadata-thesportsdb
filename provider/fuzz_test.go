@@ -20,28 +20,25 @@ func FuzzEventNormalizationAndMatching(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, query, candidate, filePath string, year int) {
 		_, _, _ = parseEventFromFilePath(filePath)
-		_ = normalizeComparable(query)
-		_ = buildSearchQueries(query, year)
-		if np, ok := extractNumberedPrefix(query); ok {
-			_ = stripNumberedPrefix(query, np)
-			_ = stripNumberedPrefix("  "+query, np)
-		}
-		_, _ = splitMatchup(query)
+		title := parseTitle(query)
+		_ = buildSearchQueries(title, "")
+		_ = buildSearchQueries(title, "2025")
+		_ = stripNumberedCard(query, title.card)
 
-		ev := Event{
+		ev := newMatchEvent(Event{
 			IDEvent:           "100300",
 			StrEvent:          candidate,
 			StrEventAlternate: filePath,
 			DateEvent:         "2025-06-15",
-		}
-		if score, ok := scoreEventMatch(query, year, ev); ok {
+		})
+		if score, ok := scoreEventMatch(&title, year, ev); ok {
 			if math.IsNaN(score) || score < 0 || score > 1 {
 				t.Fatalf("scoreEventMatch(%q, %d, %q) = %v, want [0,1]", query, year, candidate, score)
 			}
 		}
-		_ = rankEventMatches(query, year, []Event{ev}, minSearchResultScore)
-		_ = rankLeagueMatches(query, []LeagueSummary{
-			{IDLeague: "4443", StrLeague: candidate, StrLeagueAlternate: filePath},
+		_ = rankEventMatches(title, year, []*matchEvent{ev}, minSearchResultScore)
+		_ = rankLeagueMatches(query, []matchLeague{
+			newMatchLeague(LeagueSummary{IDLeague: "4443", StrLeague: candidate, StrLeagueAlternate: filePath}),
 		}, 5)
 	})
 }

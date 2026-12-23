@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseEventFromFilePath(t *testing.T) {
 	t.Parallel()
@@ -109,13 +112,13 @@ func TestParseEventFromFilePath(t *testing.T) {
 			t.Parallel()
 			title, year, ok := parseEventFromFilePath(tt.path)
 			if ok != tt.wantOK {
-				t.Fatalf("parseEventFromFilePath(%q) ok = %v (title=%q year=%d), want %v", tt.path, ok, title, year, tt.wantOK)
+				t.Fatalf("parseEventFromFilePath(%q) ok = %v (title=%q year=%d), want %v", tt.path, ok, title.cleaned, year, tt.wantOK)
 			}
 			if !tt.wantOK {
 				return
 			}
-			if title != tt.wantTitle || year != tt.wantYear {
-				t.Fatalf("parseEventFromFilePath(%q) = (%q, %d), want (%q, %d)", tt.path, title, year, tt.wantTitle, tt.wantYear)
+			if title.cleaned != tt.wantTitle || year != tt.wantYear {
+				t.Fatalf("parseEventFromFilePath(%q) = (%q, %d), want (%q, %d)", tt.path, title.cleaned, year, tt.wantTitle, tt.wantYear)
 			}
 		})
 	}
@@ -299,7 +302,8 @@ func TestScoreEventMatch(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			score, ok := scoreEventMatch(tt.query, tt.year, tt.event)
+			query := parseTitle(tt.query)
+			score, ok := scoreEventMatch(&query, tt.year, newMatchEvent(tt.event))
 			if ok != tt.wantOK {
 				t.Fatalf("scoreEventMatch() ok = %v (score=%.3f), want %v", ok, score, tt.wantOK)
 			}
@@ -316,10 +320,64 @@ func TestScoreEventMatch(t *testing.T) {
 	}
 }
 
+func TestTitleNumberedCard(t *testing.T) {
+	t.Parallel()
+
+	for title, want := range map[string]struct{ card, written string }{
+		"UFC 300: Alpha vs. Beta":     {"UFC 300", "UFC 300"},
+		"ufc.300.4K":                  {"UFC 300", "UFC 300"},
+		"UFC 300.2024":                {"UFC 300", "UFC 300"},
+		"UFC 17.5 Ultimate Brazil":    {"UFC 17.5", "UFC 17.5"},
+		"UFC Fight Night 240":         {"UFC Fight Night 240", "UFC Fight Night 240"},
+		"Replay of ONE 170 in full":   {"ONE 170", "ONE 170"},
+		"KSW II":                      {"KSW 2", ""},
+		"UFC Fight Night Alpha":       {"", ""},
+		"UFC 300th Anniversary":       {"", ""},
+		"Everyone 5":                  {"", ""},
+		"Marcus Vega vs Ivan Novak 2": {"", ""},
+	} {
+		got := parseTitle(title)
+		for _, c := range []struct {
+			name string
+			card numberedCard
+			want string
+		}{{"card", got.card, want.card}, {"writtenCard()", got.writtenCard(), want.written}} {
+			if s := strings.TrimSpace(c.card.String()); s != c.want {
+				t.Errorf("parseTitle(%q).%s = %q, want %q", title, c.name, s, c.want)
+			}
+		}
+	}
+}
+
+func TestTitleAuxiliary(t *testing.T) {
+	t.Parallel()
+
+	for title, want := range map[string]bool{
+		"UFC 300 Prelims":                 true,
+		"UFC.300.Early.Prelim":            true,
+		"UFC 300 Weigh-Ins":               true,
+		"UFC 300 Weighin":                 true,
+		"UFC 300 Preliminary Card":        true,
+		"UFC 300 Post-Fight Show":         true,
+		"UFC 300 - Behind the Scenes":     true,
+		"UFC 300's Promo's":               true,
+		"UFC 300 [Prelims]":               false,
+		"UFC 300 Preliminary":             false,
+		"Behind the Mask":                 false,
+		"UFC Fight Night Alpha vs. Beta":  false,
+		"Fight of the Conference Pressed": false,
+		"":                                false,
+	} {
+		if got := isAuxiliaryEvent(title); got != want {
+			t.Errorf("isAuxiliaryEvent(%q) = %v, want %v", title, got, want)
+		}
+	}
+}
+
 func TestBuildSearchQueries(t *testing.T) {
 	t.Parallel()
 
-	ufc := buildSearchQueries("UFC Fight Night 240: Cortes-Acosta vs. Walker", 2026)
+	ufc := buildSearchQueries(parseTitle("UFC Fight Night 240: Cortes-Acosta vs. Walker"), "2026")
 	if len(ufc) < 2 {
 		t.Fatalf("ufc queries = %+v, want >= 2", ufc)
 	}
@@ -330,7 +388,7 @@ func TestBuildSearchQueries(t *testing.T) {
 		t.Fatalf("ufc[1] = %+v, want unseasoned prefix second", ufc[1])
 	}
 
-	boxing := buildSearchQueries("Marcus Vega vs. Ivan Novak II", 2025)
+	boxing := buildSearchQueries(parseTitle("Marcus Vega vs. Ivan Novak II"), "2025")
 	if len(boxing) < 3 {
 		t.Fatalf("boxing queries = %+v, want >= 3", boxing)
 	}
@@ -341,12 +399,12 @@ func TestBuildSearchQueries(t *testing.T) {
 		t.Fatalf("boxing[1] = %+v, want sequel-stripped + season", boxing[1])
 	}
 
-	frac := buildSearchQueries("UFC 7.5: The Ultimate Ultimate", 1995)
+	frac := buildSearchQueries(parseTitle("UFC 7.5: The Ultimate Ultimate"), "1995")
 	if len(frac) < 2 || frac[0].Query != "Ultimate Ultimate" || frac[0].Season != "1995" || frac[1].Query != "UFC 7.5" || frac[1].Season != "1995" {
 		t.Fatalf("fractional queries = %+v, want cleaned subtitle then prefix", frac)
 	}
 
-	fracJapan := buildSearchQueries("UFC 15.5: Ultimate Japan 1", 1997)
+	fracJapan := buildSearchQueries(parseTitle("UFC 15.5: Ultimate Japan 1"), "1997")
 	if len(fracJapan) < 2 || fracJapan[0].Query != "Ultimate Japan" || fracJapan[0].Season != "1997" {
 		t.Fatalf("fractional Japan queries = %+v, want cleaned subtitle", fracJapan)
 	}
