@@ -567,6 +567,21 @@ func TestSearchSkipsAuxiliaryQueriesWithoutNetwork(t *testing.T) {
 	}
 }
 
+func TestFormatVenueTagline(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct{ venue, city, country, want string }{
+		{"Example Arena", "Las Vegas, Nevada, ", "United States", "Example Arena · Las Vegas, Nevada, United States"},
+		{"", "London, England", "England", "London, England"},
+		{"Example Arena", "", "Worldwide", "Example Arena"},
+		{"", ", ", "", ""},
+	} {
+		if got := formatVenueTagline(tt.venue, tt.city, tt.country); got != tt.want {
+			t.Errorf("formatVenueTagline(%q, %q, %q) = %q, want %q", tt.venue, tt.city, tt.country, got, tt.want)
+		}
+	}
+}
+
 func TestNormalizeCountryCode(t *testing.T) {
 	t.Parallel()
 

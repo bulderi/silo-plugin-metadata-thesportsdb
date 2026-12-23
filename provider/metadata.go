@@ -365,7 +365,7 @@ func formatEventOverview(ev Event, includeResults bool) string {
 
 func formatVenueTagline(venue, city, country string) string {
 	venue = strings.TrimSpace(venue)
-	city = strings.TrimSpace(city)
+	city = strings.Trim(city, ", ") // Some events carry a trailing comma.
 	country = strings.TrimSpace(country)
 	if strings.EqualFold(country, "worldwide") {
 		country = ""
