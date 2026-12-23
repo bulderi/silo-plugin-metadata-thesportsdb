@@ -153,7 +153,7 @@ func eventToImages(ev Event, cfg Config) []Image {
 
 func alternateTitleAliases(rawCSV, primaryTitle string) []TitleAlias {
 	var aliases []TitleAlias
-	for _, alt := range strings.Split(rawCSV, ",") {
+	for _, alt := range alternateNames(rawCSV) {
 		alt = strings.TrimSpace(alt)
 		if alt != "" && !strings.EqualFold(alt, primaryTitle) {
 			aliases = append(aliases, TitleAlias{

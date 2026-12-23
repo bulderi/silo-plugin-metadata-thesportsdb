@@ -23,6 +23,10 @@ const (
 
 	defaultHTTPTimeout = 20 * time.Second
 	maxResponseBytes   = 16 << 20 // 16 MiB
+	// maxListItems bounds what a response can expand to in memory: "{}" takes 3
+	// bytes to send and several hundred to hold. The longest real lists have a
+	// few thousand items.
+	maxListItems = 20_000
 
 	// Free key ("123") conservative pacing: ~14 req/min, burst 1, staying below
 	// TheSportsDB's Cloudflare free-tier WAF window.
@@ -567,11 +571,41 @@ func decodeList[T any](body []byte, key string) ([]T, error) {
 	if len(raw) == 0 || raw[0] == '"' {
 		return nil, nil
 	}
+	if tooManyItems(raw) {
+		return nil, fmt.Errorf("%w: %s has more than %d items", ErrUnusableAnswer, key, maxListItems)
+	}
 	var items []T
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, fmt.Errorf("%w: decode %s: %w", ErrUnusableAnswer, key, err)
 	}
 	return items, nil
+}
+
+// tooManyItems reports whether list, a valid JSON array, exceeds maxListItems.
+func tooManyItems(list []byte) bool {
+	if len(list) < 3*maxListItems { // The shortest object and its comma take 3 bytes.
+		return false
+	}
+	depth, commas := 0, 0
+	for i := 0; i < len(list); i++ {
+		switch list[i] {
+		case '"':
+			for i++; list[i] != '"'; i++ {
+				if list[i] == '\\' {
+					i++
+				}
+			}
+		case '[', '{':
+			depth++
+		case ']', '}':
+			depth--
+		case ',':
+			if depth == 1 {
+				commas++
+			}
+		}
+	}
+	return commas >= maxListItems
 }
 
 func isDigitsOnly(s string) bool {

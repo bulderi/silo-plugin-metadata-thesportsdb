@@ -17,6 +17,8 @@ const (
 	// earlyStopScore stops issuing additional fallback searchevents requests
 	// once a clear match is already in hand.
 	earlyStopScore = 0.90
+	// maxAlternateNames is far above what any league lists.
+	maxAlternateNames = 100
 )
 
 // matchEvent is an event with the derived values that scoring compares.
@@ -350,10 +352,17 @@ type matchLeague struct {
 
 func newMatchLeague(l LeagueSummary) matchLeague {
 	m := matchLeague{LeagueSummary: l, names: []normalizedText{normalizeText(l.StrLeague)}}
-	for alt := range strings.SplitSeq(l.StrLeagueAlternate, ",") {
+	for _, alt := range alternateNames(l.StrLeagueAlternate) {
 		m.names = append(m.names, normalizeText(alt))
 	}
 	return m
+}
+
+// alternateNames splits a league's comma-separated alternate names, keeping at
+// most maxAlternateNames.
+func alternateNames(csv string) []string {
+	names := strings.SplitN(csv, ",", maxAlternateNames+1)
+	return names[:min(len(names), maxAlternateNames)]
 }
 
 func rankLeagueMatches(query string, leagues []matchLeague, limit int) []LeagueSummary {
