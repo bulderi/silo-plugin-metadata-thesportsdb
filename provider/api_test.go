@@ -462,6 +462,56 @@ func TestAPIClientSingleFlightWaiterRespectsContextCancel(t *testing.T) {
 	}
 }
 
+// A caller that joined another caller's lookup must not inherit that caller's
+// cancellation.
+func TestAPIClientSingleFlightWaiterSurvivesLeaderCancel(t *testing.T) {
+	t.Parallel()
+
+	var hits atomic.Int32
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"events":[{"idEvent":"200101","strEvent":"UFC 310 Alpha vs Beta"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	api := NewAPIClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRateLimit(rate.Inf, 10))
+
+	leaderCtx, cancelLeader := context.WithCancel(t.Context())
+	defer cancelLeader()
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := api.EventsSeason(leaderCtx, "4443", "2025")
+		leaderDone <- err
+	}()
+	<-started
+
+	waiterDone := make(chan error, 1)
+	go func() {
+		events, err := api.EventsSeason(t.Context(), "4443", "2025")
+		if err == nil && len(events) != 1 {
+			err = errors.New("unexpected events payload")
+		}
+		waiterDone <- err
+	}()
+	time.Sleep(25 * time.Millisecond) // Let the waiter join the leader's lookup.
+	cancelLeader()
+
+	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
+		t.Errorf("leader err = %v, want context.Canceled", err)
+	}
+	if err := <-waiterDone; err != nil {
+		t.Errorf("waiter err = %v, want its own successful lookup", err)
+	}
+	if got := hits.Load(); got != 2 {
+		t.Errorf("upstream hits = %d, want 2", got)
+	}
+}
+
 func TestAPIClientRefusesCrossHostRedirect(t *testing.T) {
 	t.Parallel()
 

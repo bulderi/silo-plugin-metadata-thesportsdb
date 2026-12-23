@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -114,7 +115,20 @@ type flightCall[V any] struct {
 	err  error
 }
 
+// Do runs fn once for concurrent callers of key. fn runs under its own caller's
+// context, so a caller whose shared lookup ended because that other context did
+// starts over instead of failing with someone else's cancellation.
 func (g *singleFlight[V]) Do(ctx context.Context, key string, fn func() (V, error)) (V, error) {
+	for {
+		val, shared, err := g.do(ctx, key, fn)
+		if shared && ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			continue
+		}
+		return val, err
+	}
+}
+
+func (g *singleFlight[V]) do(ctx context.Context, key string, fn func() (V, error)) (val V, shared bool, err error) {
 	g.mu.Lock()
 	if g.calls == nil {
 		g.calls = make(map[string]*flightCall[V])
@@ -123,10 +137,9 @@ func (g *singleFlight[V]) Do(ctx context.Context, key string, fn func() (V, erro
 		g.mu.Unlock()
 		select {
 		case <-existing.done:
-			return existing.val, existing.err
+			return existing.val, true, existing.err
 		case <-ctx.Done():
-			var zero V
-			return zero, ctx.Err()
+			return val, true, ctx.Err()
 		}
 	}
 	call := &flightCall[V]{done: make(chan struct{})}
@@ -141,7 +154,7 @@ func (g *singleFlight[V]) Do(ctx context.Context, key string, fn func() (V, erro
 	}()
 
 	call.val, call.err = fn()
-	return call.val, call.err
+	return call.val, false, call.err
 }
 
 // cachedFlight pairs a bounded TTL cache with single-flight coalescing so
