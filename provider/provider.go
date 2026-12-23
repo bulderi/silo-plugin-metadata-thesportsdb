@@ -4,7 +4,7 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,78 +20,29 @@ const (
 type Client struct {
 	api             *APIClient
 	externalToEvent *ttlCache[string]
-	userAgent       string
-
-	mu  sync.RWMutex
-	cfg Config
-}
-
-// ClientOption configures a Client.
-type ClientOption func(*Client)
-
-// WithAPIClient supplies a custom APIClient (useful for unit tests).
-func WithAPIClient(api *APIClient) ClientOption {
-	return func(c *Client) {
-		if api != nil {
-			c.api = api
-		}
-	}
-}
-
-// WithUserAgent sets the User-Agent header sent on outbound API requests.
-func WithUserAgent(ua string) ClientOption {
-	return func(c *Client) {
-		if trimmed := strings.TrimSpace(ua); trimmed != "" {
-			c.userAgent = trimmed
-		}
-	}
-}
-
-// WithConfig sets the initial provider Config.
-func WithConfig(cfg Config) ClientOption {
-	return func(c *Client) {
-		c.cfg = cfg.Normalize()
-	}
+	cfg             atomic.Pointer[Config]
 }
 
 // NewClient creates a ready-to-use TheSportsDB provider client.
-func NewClient(opts ...ClientOption) *Client {
+func NewClient(api *APIClient, cfg Config) *Client {
 	c := &Client{
-		api: NewAPIClient(),
-		cfg: DefaultConfig(),
+		api:             api,
+		externalToEvent: newTTLCache[string](externalIDMapMaxSize, externalIDMapTTL, api.now),
 	}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(c)
-		}
-	}
-	if c.userAgent != "" {
-		c.api.SetUserAgent(c.userAgent)
-	}
-	c.externalToEvent = newTTLCache[string](externalIDMapMaxSize, externalIDMapTTL, c.api.now)
-	c.api.SetAPIKey(c.cfg.EffectiveAPIKey())
+	c.SetConfig(cfg)
 	return c
 }
 
 // SetConfig atomically updates the provider configuration.
 func (c *Client) SetConfig(cfg Config) {
-	normalized := cfg.Normalize()
-	c.mu.Lock()
-	c.cfg = normalized
-	c.mu.Unlock()
-	c.api.SetAPIKey(normalized.EffectiveAPIKey())
-}
-
-func (c *Client) config() Config {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.cfg
+	c.cfg.Store(&cfg)
+	c.api.SetAPIKey(cfg.APIKey)
 }
 
 // Search searches TheSportsDB for individual sporting events (movie mode) or
 // sports leagues (optional series mode).
 func (c *Client) Search(ctx context.Context, req SearchRequest) ([]SearchResult, error) {
-	cfg := c.config()
+	cfg := *c.cfg.Load()
 	itemType := normalizeItemType(req.ItemType)
 
 	if itemType == "series" {
@@ -139,7 +90,7 @@ func (c *Client) Search(ctx context.Context, req SearchRequest) ([]SearchResult,
 // own ProviderID and a non-empty FilePath resolves the event from the file and
 // parent folder name and attaches the TheSportsDB event ID.
 func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result, error) {
-	cfg := c.config()
+	cfg := *c.cfg.Load()
 	itemType := normalizeItemType(req.ItemType)
 	id := resolveProviderID(req.ProviderID, req.ProviderIDs)
 
@@ -214,7 +165,7 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 // external lookup IDs (tmdb/imdb), it uses the in-memory mapping recorded
 // during GetMetadata without issuing speculative search requests.
 func (c *Client) GetImages(ctx context.Context, req ImageRequest) ([]Image, error) {
-	cfg := c.config()
+	cfg := *c.cfg.Load()
 	itemType := normalizeItemType(req.ItemType)
 	id := resolveProviderID(req.ProviderID, req.ProviderIDs)
 	if id == "" && itemType == "movie" {
@@ -256,7 +207,7 @@ func (c *Client) GetImages(ctx context.Context, req ImageRequest) ([]Image, erro
 
 // GetSeasons returns year-based seasons for a matched league in series mode.
 func (c *Client) GetSeasons(ctx context.Context, req SeasonsRequest) ([]SeasonResult, error) {
-	cfg := c.config()
+	cfg := *c.cfg.Load()
 	if !cfg.EnableSeries {
 		return nil, nil
 	}
@@ -273,7 +224,7 @@ func (c *Client) GetSeasons(ctx context.Context, req SeasonsRequest) ([]SeasonRe
 
 // GetEpisodes returns chronologically ordered event episodes for one league season.
 func (c *Client) GetEpisodes(ctx context.Context, req EpisodesRequest) ([]EpisodeResult, error) {
-	cfg := c.config()
+	cfg := *c.cfg.Load()
 	if !cfg.EnableSeries {
 		return nil, nil
 	}
@@ -358,18 +309,25 @@ func (c *Client) searchMovieEvents(ctx context.Context, title eventTitle, year i
 	}
 
 	var collected []*matchEvent
+	var ranked []scoredEvent
+	// addStrong ranks events along with those collected before and reports
+	// whether a high-confidence match is in hand.
+	addStrong := func(events []*matchEvent) bool {
+		collected = append(collected, events...)
+		ranked = rankEventMatches(title, year, collected, minScore)
+		return len(ranked) > 0 && ranked[0].score >= earlyStopScore
+	}
 
 	// 1. For known leagues (UFC, Boxing) with a year, check/fetch eventsseason.php
 	// first. With a Patreon key this caches the entire year in 1 call; even on the
 	// free key ("123"), 1 call caches up to 15 events (covering 100% of earlier UFC
-	// years and slashing total requests during library refreshes).
+	// years).
 	if leagueID != "" && seasonStr != "" {
 		events, err := c.api.EventsSeason(ctx, leagueID, seasonStr)
 		if err != nil {
 			return nil, err
 		}
-		collected = append(collected, events...)
-		if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 && ranked[0].score >= earlyStopScore {
+		if addStrong(events) {
 			return ranked, nil
 		}
 	}
@@ -387,41 +345,43 @@ func (c *Client) searchMovieEvents(ctx context.Context, title eventTitle, year i
 		if err != nil {
 			// If we already found a usable candidate before hitting a transient
 			// limit on a secondary fallback query, return what we have.
-			if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 {
+			if len(ranked) > 0 {
 				return ranked, nil
 			}
 			return nil, err
 		}
-		collected = append(collected, events...)
-		if ranked := rankEventMatches(title, year, collected, minScore); len(ranked) > 0 && ranked[0].score >= earlyStopScore {
-			return ranked, nil
+		if addStrong(events) {
+			break
 		}
 	}
+	return ranked, nil
+}
 
-	return rankEventMatches(title, year, collected, minScore), nil
+// externalIDKeys returns cache keys for the lookup IDs that Silo may send in
+// place of an event ID.
+func externalIDKeys(ids map[string]string) []string {
+	var keys []string
+	for _, source := range []string{"tmdb", "imdb"} {
+		if id := strings.ToLower(strings.TrimSpace(ids[source])); id != "" {
+			keys = append(keys, source+":"+id)
+		}
+	}
+	return keys
 }
 
 func (c *Client) recordExternalEventIDs(ids map[string]string, eventID string) {
-	if c.externalToEvent == nil || !isDigitsOnly(strings.TrimSpace(eventID)) || len(ids) == 0 {
+	if eventID = strings.TrimSpace(eventID); !isDigitsOnly(eventID) {
 		return
 	}
-	eventID = strings.TrimSpace(eventID)
-	for _, key := range []string{"tmdb", "imdb"} {
-		if val := strings.ToLower(strings.TrimSpace(ids[key])); val != "" {
-			c.externalToEvent.Set(key+":"+val, eventID)
-		}
+	for _, key := range externalIDKeys(ids) {
+		c.externalToEvent.Set(key, eventID)
 	}
 }
 
 func (c *Client) resolveExternalEventID(ids map[string]string) string {
-	if c.externalToEvent == nil || len(ids) == 0 {
-		return ""
-	}
-	for _, key := range []string{"tmdb", "imdb"} {
-		if val := strings.ToLower(strings.TrimSpace(ids[key])); val != "" {
-			if eventID, ok := c.externalToEvent.Get(key + ":" + val); ok && isDigitsOnly(eventID) {
-				return eventID
-			}
+	for _, key := range externalIDKeys(ids) {
+		if eventID, ok := c.externalToEvent.Get(key); ok {
+			return eventID
 		}
 	}
 	return ""
@@ -429,7 +389,7 @@ func (c *Client) resolveExternalEventID(ids map[string]string) string {
 
 func resolveProviderID(direct string, ids map[string]string) string {
 	raw := strings.TrimSpace(direct)
-	if raw == "" && ids != nil {
+	if raw == "" {
 		raw = strings.TrimSpace(ids[CapabilityID])
 	}
 	if !isDigitsOnly(raw) {

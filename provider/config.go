@@ -1,6 +1,9 @@
 package provider
 
-import "strings"
+import (
+	"cmp"
+	"strings"
+)
 
 const (
 	// FreeAPIKey is TheSportsDB's public v1 test/free API key.
@@ -38,7 +41,6 @@ type Config struct {
 // DefaultConfig returns the zero-setup configuration.
 func DefaultConfig() Config {
 	return Config{
-		IncludeResults:             false,
 		UseLeagueBadgeAsLogo:       true,
 		UseThumbAsBackdropFallback: true,
 		MatchByFilePath:            true,
@@ -46,22 +48,13 @@ func DefaultConfig() Config {
 	}
 }
 
-// Normalize trims user-supplied values.
-func (c Config) Normalize() Config {
-	c.APIKey = strings.TrimSpace(c.APIKey)
-	return c
-}
-
-// EffectiveAPIKey returns the configured API key, or FreeAPIKey when blank.
-func (c Config) EffectiveAPIKey() string {
-	if k := strings.TrimSpace(c.APIKey); k != "" {
-		return k
-	}
-	return FreeAPIKey
-}
-
 // IsFreeKey reports whether the provider is operating on TheSportsDB's public
 // free key ("123"), which has stricter rate limits and truncated season lists.
 func (c Config) IsFreeKey() bool {
-	return c.EffectiveAPIKey() == FreeAPIKey
+	return effectiveAPIKey(c.APIKey) == FreeAPIKey
+}
+
+// effectiveAPIKey returns the configured API key, or FreeAPIKey when blank.
+func effectiveAPIKey(key string) string {
+	return cmp.Or(strings.TrimSpace(key), FreeAPIKey)
 }

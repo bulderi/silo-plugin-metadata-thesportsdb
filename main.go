@@ -249,7 +249,7 @@ func newClient() *provider.Client {
 	if version != "" {
 		userAgent += "/" + version
 	}
-	return provider.NewClient(provider.WithUserAgent(userAgent))
+	return provider.NewClient(provider.NewAPIClient(provider.WithUserAgent(userAgent)), provider.DefaultConfig())
 }
 
 func configFromEntries(entries []*pluginv1.ConfigEntry) provider.Config {
@@ -282,7 +282,7 @@ func configFromEntries(entries []*pluginv1.ConfigEntry) provider.Config {
 			}
 		}
 	}
-	return cfg.Normalize()
+	return cfg
 }
 
 func metadataItemFromResult(result *provider.Result) (*pluginv1.MetadataItem, error) {

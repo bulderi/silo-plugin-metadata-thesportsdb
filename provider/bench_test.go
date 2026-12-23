@@ -106,11 +106,11 @@ func (b *benchAPI) search(query, season string) []Event {
 }
 
 func (b *benchAPI) client(cfg Config) *Client {
-	return NewClient(WithConfig(cfg), WithAPIClient(NewAPIClient(
+	return NewClient(NewAPIClient(
 		WithBaseURL("https://sportsdb.example"),
 		WithHTTPClient(&http.Client{Transport: b}),
 		WithRateLimit(rate.Inf, 1),
-	)))
+	), cfg)
 }
 
 func benchName(i int) string {

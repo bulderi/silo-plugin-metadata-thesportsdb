@@ -54,6 +54,7 @@ const (
 // APIClient performs paced, cached, secret-safe requests against TheSportsDB API v1.
 type APIClient struct {
 	baseURL       string
+	userAgent     string
 	httpClient    *http.Client
 	now           func() time.Time
 	minPause      time.Duration
@@ -62,7 +63,6 @@ type APIClient struct {
 	maxInlineWait time.Duration
 
 	mu            sync.Mutex
-	userAgent     string
 	apiKey        string
 	limiter       *rate.Limiter
 	customLimiter bool
@@ -86,6 +86,11 @@ func WithBaseURL(baseURL string) APIOption {
 			c.baseURL = trimmed
 		}
 	}
+}
+
+// WithUserAgent sets the User-Agent header sent on outbound requests.
+func WithUserAgent(userAgent string) APIOption {
+	return func(c *APIClient) { c.userAgent = userAgent }
 }
 
 // WithHTTPClient overrides the underlying HTTP client.
@@ -157,9 +162,7 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 		limiter:       rate.NewLimiter(rate.Every(freeKeyInterval), freeKeyBurst),
 	}
 	for _, opt := range opts {
-		if opt != nil {
-			opt(c)
-		}
+		opt(c)
 	}
 	c.installRedirectGuard()
 	c.eventsByID = newTTLCache[*Event](eventCacheMaxSize, eventCacheTTL, c.now)
@@ -203,10 +206,7 @@ func (c *APIClient) installRedirectGuard() {
 // SetAPIKey updates the active API key, adjusting the rate limiter and clearing
 // tier-dependent caches when the key changes.
 func (c *APIClient) SetAPIKey(key string) {
-	effective := strings.TrimSpace(key)
-	if effective == "" {
-		effective = FreeAPIKey
-	}
+	effective := effectiveAPIKey(key)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -228,17 +228,6 @@ func (c *APIClient) SetAPIKey(key string) {
 	c.searchByKey.Clear()
 	c.seasonEvents.Clear()
 	c.leagueSeasons.Clear()
-}
-
-// SetUserAgent updates the User-Agent header sent on outbound requests.
-func (c *APIClient) SetUserAgent(ua string) {
-	trimmed := strings.TrimSpace(ua)
-	if trimmed == "" {
-		return
-	}
-	c.mu.Lock()
-	c.userAgent = trimmed
-	c.mu.Unlock()
 }
 
 // Lookups return cached values shared between callers, which must not modify
@@ -390,7 +379,6 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 
 	c.mu.Lock()
 	apiKey := c.apiKey
-	userAgent := c.userAgent
 	limiter := c.limiter
 	c.mu.Unlock()
 
@@ -416,9 +404,7 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 		return nil, 0, fmt.Errorf("%w: build %s request", ErrUnavailable, endpoint)
 	}
 	req.Header.Set("Accept", "application/json")
-	if userAgent != "" {
-		req.Header.Set("User-Agent", userAgent)
-	}
+	req.Header.Set("User-Agent", c.userAgent)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -569,11 +555,16 @@ func looksLikeInvalidKey(body []byte) bool {
 }
 
 func decodeList[T any](body []byte, key string) ([]T, error) {
-	raw, ok, err := extractJSONField(body, key)
-	if err != nil {
-		return nil, err
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, fmt.Errorf("%w: invalid json: %w", ErrUnusableAnswer, err)
 	}
-	if !ok || isNullOrStringMessage(raw) {
+	if looksLikeInvalidKey(envelope["message"]) {
+		return nil, fmt.Errorf("%w: upstream reported invalid api key", ErrKeyRejected)
+	}
+	raw := envelope[key]
+	// TheSportsDB occasionally returns a string like "no data found" instead of null.
+	if len(raw) == 0 || raw[0] == '"' {
 		return nil, nil
 	}
 	var items []T
@@ -581,27 +572,6 @@ func decodeList[T any](body []byte, key string) ([]T, error) {
 		return nil, fmt.Errorf("%w: decode %s: %w", ErrUnusableAnswer, key, err)
 	}
 	return items, nil
-}
-
-func extractJSONField(body []byte, key string) (json.RawMessage, bool, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(body, &envelope); err != nil {
-		return nil, false, fmt.Errorf("%w: invalid json: %w", ErrUnusableAnswer, err)
-	}
-	if msgRaw, hasMsg := envelope["message"]; hasMsg && looksLikeInvalidKey(msgRaw) {
-		return nil, false, fmt.Errorf("%w: upstream reported invalid api key", ErrKeyRejected)
-	}
-	raw, ok := envelope[key]
-	return raw, ok, nil
-}
-
-func isNullOrStringMessage(raw json.RawMessage) bool {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return true
-	}
-	// TheSportsDB occasionally returns a string like "no data found" instead of null.
-	return strings.HasPrefix(trimmed, `"`)
 }
 
 func isDigitsOnly(s string) bool {

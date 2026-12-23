@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"net/url"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -115,7 +114,6 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 
 type imageBuilder struct {
 	images []Image
-	seen   map[string]struct{}
 }
 
 func (b *imageBuilder) add(kind, rawURL string, rating float64) {
@@ -123,14 +121,9 @@ func (b *imageBuilder) add(kind, rawURL string, rating float64) {
 	if u == "" {
 		return
 	}
-	if b.seen == nil {
-		b.seen = make(map[string]struct{})
-	}
-	key := kind + "|" + u
-	if _, dup := b.seen[key]; dup {
+	if slices.ContainsFunc(b.images, func(img Image) bool { return img.Kind == kind && img.URL == u }) {
 		return
 	}
-	b.seen[key] = struct{}{}
 	b.images = append(b.images, Image{
 		Kind:     kind,
 		URL:      u,
@@ -142,7 +135,7 @@ func (b *imageBuilder) add(kind, rawURL string, rating float64) {
 func eventToImages(ev Event, cfg Config) []Image {
 	var b imageBuilder
 	b.add("poster", ev.StrPoster, 10.0)
-	if SanitizeArtworkURL(ev.StrPoster) == "" {
+	if len(b.images) == 0 {
 		b.add("poster", ev.StrSquare, 5.0)
 	}
 	b.add("backdrop", ev.StrFanart, 10.0)
@@ -272,30 +265,23 @@ func leagueToImages(l League) []Image {
 }
 
 func seasonsToResults(leagueID string, entries []SeasonEntry) []SeasonResult {
-	byNum := make(map[int]SeasonResult)
+	out := make([]SeasonResult, 0, len(entries))
+	seen := make(map[int]bool, len(entries))
 	for _, entry := range entries {
 		label := strings.TrimSpace(entry.StrSeason)
 		num, ok := parseSeasonNumber(label)
-		if !ok {
+		if !ok || seen[num] {
 			continue
 		}
-		if _, exists := byNum[num]; exists {
-			continue
-		}
-		byNum[num] = SeasonResult{
+		seen[num] = true
+		out = append(out, SeasonResult{
 			ProviderID:   leagueID + ":" + label,
 			SeasonNumber: num,
 			Title:        label,
 			AirDate:      strconv.Itoa(num) + "-01-01",
-		}
+		})
 	}
-	out := make([]SeasonResult, 0, len(byNum))
-	for _, s := range byNum {
-		out = append(out, s)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].SeasonNumber < out[j].SeasonNumber
-	})
+	slices.SortFunc(out, func(a, b SeasonResult) int { return cmp.Compare(a.SeasonNumber, b.SeasonNumber) })
 	return out
 }
 
@@ -529,24 +515,12 @@ func isASCIILetter(b byte) bool {
 }
 
 func eventKeywords(ev Event) []string {
-	candidates := []string{
-		strings.TrimSpace(ev.StrSport),
-		strings.TrimSpace(ev.StrLeague),
-		strings.TrimSpace(ev.StrVenue),
-		strings.TrimSpace(ev.StrCity),
-	}
-	out := make([]string, 0, len(candidates))
-	seen := make(map[string]struct{}, len(candidates))
-	for _, c := range candidates {
-		if c == "" {
-			continue
+	var out []string
+	for _, raw := range []string{ev.StrSport, ev.StrLeague, ev.StrVenue, ev.StrCity} {
+		word := strings.TrimSpace(raw)
+		if word != "" && !slices.ContainsFunc(out, func(have string) bool { return strings.EqualFold(have, word) }) {
+			out = append(out, word)
 		}
-		key := strings.ToLower(c)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, c)
 	}
 	return out
 }

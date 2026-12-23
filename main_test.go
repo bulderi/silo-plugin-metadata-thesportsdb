@@ -38,7 +38,7 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) *metadataServer {
 		provider.WithRateLimit(rate.Inf, 100),
 		provider.WithMaxInlineWait(0),
 	)
-	return &metadataServer{client: provider.NewClient(provider.WithAPIClient(api))}
+	return &metadataServer{client: provider.NewClient(api, provider.DefaultConfig())}
 }
 
 func TestManifestContract(t *testing.T) {

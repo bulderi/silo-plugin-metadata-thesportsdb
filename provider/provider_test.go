@@ -189,7 +189,7 @@ func (f *fakeSportsDB) client(cfg Config) *Client {
 		WithHTTPClient(f.server.Client()),
 		WithRateLimit(rate.Inf, 100),
 	)
-	return NewClient(WithAPIClient(api), WithConfig(cfg))
+	return NewClient(api, cfg)
 }
 
 func TestMoviePipelineSearchGetMetadataAndImagesUsesTwoHTTPRequests(t *testing.T) {
@@ -487,7 +487,7 @@ func TestSeriesGetMetadataPropagatesSeasonsError(t *testing.T) {
 		WithHTTPClient(srv.Client()),
 		WithRateLimit(rate.Inf, 10),
 	)
-	client := NewClient(WithAPIClient(api), WithConfig(DefaultConfig()))
+	client := NewClient(api, DefaultConfig())
 
 	_, err := client.GetMetadata(context.Background(), MetadataRequest{
 		ProviderID: "4443",
