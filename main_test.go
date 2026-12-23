@@ -249,11 +249,12 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 		t.Fatalf("GetEpisodes() = (%+v, %v)", episodesResp, err)
 	}
 
-	// Person detail & image URL resolvers.
-	personResp, err := ms.GetPersonDetail(ctx, &pluginv1.GetPersonDetailRequest{})
-	if err != nil || personResp.GetPerson() != nil {
-		t.Fatalf("GetPersonDetail() = (%+v, %v)", personResp, err)
+	// An empty answer would tell Silo the person is unknown rather than that
+	// this provider has no people.
+	if _, err := ms.GetPersonDetail(ctx, &pluginv1.GetPersonDetailRequest{}); status.Code(err) != codes.Unimplemented {
+		t.Fatalf("GetPersonDetail() err = %v, want Unimplemented", err)
 	}
+
 	single, err := ms.ResolveImageURL(ctx, &pluginv1.ResolveImageURLRequest{Path: "https://r2.thesportsdb.com/a.jpg"})
 	if err != nil || single.GetUrl() != "https://r2.thesportsdb.com/a.jpg" {
 		t.Fatalf("ResolveImageURL(https) = (%q, %v)", single.GetUrl(), err)

@@ -197,10 +197,6 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	return &pluginv1.GetEpisodesResponse{Episodes: records}, nil
 }
 
-func (s *metadataServer) GetPersonDetail(context.Context, *pluginv1.GetPersonDetailRequest) (*pluginv1.GetPersonDetailResponse, error) {
-	return &pluginv1.GetPersonDetailResponse{}, nil
-}
-
 // ResolveImageURL validates and echoes remote HTTPS artwork URLs hosted by
 // TheSportsDB; non-TheSportsDB or local paths return empty.
 func (s *metadataServer) ResolveImageURL(_ context.Context, req *pluginv1.ResolveImageURLRequest) (*pluginv1.ResolveImageURLResponse, error) {
