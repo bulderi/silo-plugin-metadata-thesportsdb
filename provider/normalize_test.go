@@ -374,6 +374,27 @@ func TestTitleAuxiliary(t *testing.T) {
 	}
 }
 
+func TestCutReleaseTags(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"UFC.300.1080p.WEB-DL":     "UFC.300",
+		"UFC 300 WEB DL":           "UFC 300",
+		"UFC.300.Blu-Ray.x264":     "UFC.300",
+		"UFC_300_H.264":            "UFC_300",
+		"UFC 300 H 264":            "UFC 300 H 264",
+		"UFC on ESPN 65 Web Extra": "UFC on ESPN 65 Web Extra",
+		"UFC 300 Internally":       "UFC 300 Internally",
+		"1080p UFC 300 720p":       "1080p UFC 300 720p",
+		"web":                      "web",
+		"":                         "",
+	} {
+		if got := cutReleaseTags(in); got != want {
+			t.Errorf("cutReleaseTags(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestBuildSearchQueries(t *testing.T) {
 	t.Parallel()
 

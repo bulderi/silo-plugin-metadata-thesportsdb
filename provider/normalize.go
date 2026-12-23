@@ -72,7 +72,6 @@ var (
 	bracketTagRe     = regexp.MustCompile(`[\[\{][^\]\}]*[\]\}]`)
 	parenYearRe      = regexp.MustCompile(`\(\s*((?:19|20)\d{2})\s*\)`)
 	standaloneYearRe = regexp.MustCompile(`(?:^|[\s._-])((?:19|20)\d{2})(?:$|[\s._-])`)
-	vsSeparatorRe    = regexp.MustCompile(`(?i)(?:^|[\s._-])(?:vs\.?|v\.|versus)(?:$|[\s._-])`)
 
 	// Longer names come first so "UFC Fight Night 293" is not read as "UFC 293".
 	numberedPromotions = []struct{ name, lead string }{
@@ -94,16 +93,50 @@ var (
 		{"PFL", "pfl "},
 	}
 
-	auxiliaryEventRe = regexp.MustCompile(
-		`(?i)\b(?:early\s+prelims?|prelims?|preliminary\s+card|countdown|embedded|weigh[\s-]?ins?|press\s+conference|post[\s-]?fight|pre[\s-]?fight|face[\s-]?offs?|preview|highlights?|recap|bonus|promo|interviews?|behind\s+the\s+scenes|trailer)\b`,
-	)
+	// auxiliaryPhrases mark events around the main card, up to three words each.
+	auxiliaryPhrases = map[string]bool{
+		"prelim":            true,
+		"prelims":           true,
+		"preliminary card":  true,
+		"countdown":         true,
+		"embedded":          true,
+		"weighin":           true,
+		"weighins":          true,
+		"weigh in":          true,
+		"weigh ins":         true,
+		"press conference":  true,
+		"postfight":         true,
+		"post fight":        true,
+		"prefight":          true,
+		"pre fight":         true,
+		"faceoff":           true,
+		"faceoffs":          true,
+		"face off":          true,
+		"face offs":         true,
+		"preview":           true,
+		"highlight":         true,
+		"highlights":        true,
+		"recap":             true,
+		"bonus":             true,
+		"promo":             true,
+		"interview":         true,
+		"interviews":        true,
+		"behind the scenes": true,
+		"trailer":           true,
+	}
 
-	// Technical video/release tokens that reliably signal the end of a title
-	// in a filename (intentionally excludes broadcast brands like ESPN/FOX/ABC
-	// that appear inside legitimate event names such as "UFC on ESPN 65").
-	releaseCutoffRe = regexp.MustCompile(
-		`(?i)(?:^|[\s._-])(?:2160p|1080p|1080i|720p|576p|480p|4k|uhd|web[\s._-]?dl|webrip|hdtv|pdtv|dsr|bluray|blu[\s._-]?ray|bdrip|dvdrip|remux|x264|h\.?264|avc|x265|h\.?265|hevc|av1|xvid|aac|eac3|ac3|ddp|dts|flac|opus|mp3|hdr10|hdr|sdr|10bit|8bit|proper|repack|internal)(?:$|[\s._-])`,
-	)
+	// releaseTags reliably signal the end of a title in a filename. They
+	// intentionally exclude broadcast brands like ESPN/FOX/ABC that appear inside
+	// legitimate event names such as "UFC on ESPN 65". isReleaseTag adds the tags
+	// that a separator can split.
+	releaseTags = map[string]bool{
+		"2160p": true, "1080p": true, "1080i": true, "720p": true, "576p": true, "480p": true, "4k": true, "uhd": true,
+		"webdl": true, "webrip": true, "hdtv": true, "pdtv": true, "dsr": true, "bluray": true, "bdrip": true, "dvdrip": true, "remux": true,
+		"x264": true, "h264": true, "avc": true, "x265": true, "h265": true, "hevc": true, "av1": true, "xvid": true,
+		"aac": true, "eac3": true, "ac3": true, "ddp": true, "dts": true, "flac": true, "opus": true, "mp3": true,
+		"hdr10": true, "hdr": true, "sdr": true, "10bit": true, "8bit": true,
+		"proper": true, "repack": true, "internal": true,
+	}
 
 	// Trailing streaming service tags that appear immediately after a year
 	// token in scene filenames (e.g. "Title.2026.NF.1080p.WEB-DL").
@@ -220,25 +253,57 @@ func isASCII(s string) bool {
 }
 
 // cleanSearchText normalizes punctuation for TheSportsDB queries while keeping
-// readable casing, words, and fractional event numbers like "7.5".
+// readable casing, words, and fractional event numbers like "7.5". Words are
+// separated by single spaces.
 func cleanSearchText(s string) string {
-	s = bracketTagRe.ReplaceAllString(s, " ")
-	s = vsSeparatorRe.ReplaceAllString(s, " vs ")
+	s = stripBracketTags(s)
 	var b strings.Builder
 	b.Grow(len(s))
+	start := -1 // of the current word in s, or -1 between words
+	endWord := func(end int) {
+		if start < 0 {
+			return
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		if isVersus(s, start, end) {
+			b.WriteString("vs")
+		} else {
+			// Keep names like O'Malley intact.
+			b.WriteString(strings.ReplaceAll(s[start:end], "’", "'"))
+		}
+		start = -1
+	}
 	for i, r := range s {
-		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r) || (r == '.' && isFractionalNumberDot(s, i)):
-			b.WriteRune(r)
-		case r == '\'' || r == '’':
-			// Keep contractions/Irish names like O'Malley intact.
-			b.WriteRune('\'')
-		default:
-			b.WriteRune(' ')
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '\'' || r == '’' || (r == '.' && isFractionalNumberDot(s, i)) {
+			if start < 0 {
+				start = i
+			}
+		} else {
+			endWord(i)
 		}
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	endWord(len(s))
+	return b.String()
 }
+
+func stripBracketTags(s string) string {
+	if !strings.ContainsAny(s, "[{") {
+		return s
+	}
+	return bracketTagRe.ReplaceAllString(s, " ")
+}
+
+// isVersus reports whether the word s[start:end] is "vs", "versus", or "v.".
+func isVersus(s string, start, end int) bool {
+	word := s[start:end]
+	return strings.EqualFold(word, "vs") || strings.EqualFold(word, "versus") ||
+		(strings.EqualFold(word, "v") && strings.HasPrefix(s[end:], ".") && (end+1 == len(s) || isSeparator(s[end+1])))
+}
+
+// isSeparator reports whether b separates words in a filename.
+func isSeparator(b byte) bool { return strings.IndexByte(" \t\n\f\r._-", b) >= 0 }
 
 // isFractionalNumberDot reports whether the dot at s[i] sits inside a
 // fractional event number such as "7.5" or "17.5" (1-3 digits, dot, 1 digit,
@@ -290,7 +355,7 @@ func parseTitle(raw string) eventTitle {
 	}
 	t.text = comparableText(t.folded)
 	t.tokens = distinct(significantTokens(t.text))
-	t.auxiliary = auxiliaryEventRe.MatchString(t.cleaned)
+	t.auxiliary = hasAuxiliaryPhrase(t.cleaned)
 	t.card = findNumberedCard(t.text)
 	t.matchup = splitMatchup(t.text, t.card)
 	return t
@@ -572,7 +637,7 @@ func parseEventFromFilePath(filePath string) (title eventTitle, year int, ok boo
 }
 
 func parsePathSegment(segment string) (eventTitle, int) {
-	s := bracketTagRe.ReplaceAllString(segment, " ")
+	s := stripBracketTags(segment)
 
 	var year int
 	if m := parenYearRe.FindStringSubmatchIndex(s); len(m) == 4 {
@@ -583,9 +648,7 @@ func parsePathSegment(segment string) (eventTitle, int) {
 	}
 
 	// Cut release metadata (1080p, WEB-DL, HDTV, x264, etc.) before cleaning.
-	if loc := releaseCutoffRe.FindStringIndex(s); loc != nil && loc[0] > 0 {
-		s = s[:loc[0]]
-	}
+	s = cutReleaseTags(s)
 
 	// If year was not in parentheses, look for a trailing standalone year token
 	// (common in scene filenames like "UFC.334.Gane.vs.Hokit.2026").
@@ -611,8 +674,74 @@ func parsePathSegment(segment string) (eventTitle, int) {
 	return parseTitle(s), year
 }
 
+// cutReleaseTags cuts s at its first release tag, unless s starts with one.
+func cutReleaseTags(s string) string {
+	for start := 0; start < len(s); {
+		end := nextSeparator(s, start)
+		if isReleaseTag(s, start, end) {
+			if start < 2 {
+				return s
+			}
+			return s[:start-1]
+		}
+		start = end + 1
+	}
+	return s
+}
+
+func isReleaseTag(s string, start, end int) bool {
+	word := strings.ToLower(s[start:end])
+	if releaseTags[word] {
+		return true
+	}
+	if end >= len(s) || (word != "web" && word != "blu" && word != "h") {
+		return false
+	}
+	next := strings.ToLower(s[end+1 : nextSeparator(s, end+1)])
+	switch word {
+	case "web":
+		return next == "dl"
+	case "blu":
+		return next == "ray"
+	default:
+		return s[end] == '.' && (next == "264" || next == "265")
+	}
+}
+
+// nextSeparator returns the index of the first separator in s at or after from,
+// or len(s).
+func nextSeparator(s string, from int) int {
+	for from < len(s) && !isSeparator(s[from]) {
+		from++
+	}
+	return from
+}
+
 func isAuxiliaryEvent(s string) bool {
-	return auxiliaryEventRe.MatchString(cleanSearchText(s))
+	return hasAuxiliaryPhrase(cleanSearchText(s))
+}
+
+// hasAuxiliaryPhrase looks up every run of one to three words of cleaned text.
+func hasAuxiliaryPhrase(cleaned string) bool {
+	text := strings.ReplaceAll(strings.ToLower(cleaned), "'", " ")
+	for start := 0; start < len(text); {
+		end, next := start, len(text)
+		for words := 1; words <= 3 && end < len(text); words++ {
+			if i := strings.IndexByte(text[end+1:], ' '); i >= 0 {
+				end += 1 + i
+			} else {
+				end = len(text)
+			}
+			if words == 1 {
+				next = end + 1
+			}
+			if auxiliaryPhrases[text[start:end]] {
+				return true
+			}
+		}
+		start = next
+	}
+	return false
 }
 
 func (t eventTitle) looksLikeEvent() bool {
