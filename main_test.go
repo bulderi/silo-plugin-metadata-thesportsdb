@@ -161,7 +161,7 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"seasons": []map[string]any{{"strSeason": "2024"}},
 			})
-		case strings.HasSuffix(r.URL.Path, "/eventsseason.php"):
+		case strings.HasSuffix(r.URL.Path, "/eventsseason.php"), strings.HasSuffix(r.URL.Path, "/lookupevent.php"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"events": []map[string]any{{
 					"idEvent":          "100300",

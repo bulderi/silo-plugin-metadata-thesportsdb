@@ -287,7 +287,10 @@ func (c *APIClient) LookupEvent(ctx context.Context, eventID string) (*Event, er
 	return clonePtr(ev), nil
 }
 
-// EventsSeason queries eventsseason.php?id=<leagueID>&s=<season>.
+// EventsSeason queries eventsseason.php?id=<leagueID>&s=<season>. Its rows are
+// good for matching but incomplete: they omit the description, city, fanart,
+// square art, banner, and result that searchevents.php and lookupevent.php
+// return, so they never enter the event cache.
 func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) ([]Event, error) {
 	id := strings.TrimSpace(leagueID)
 	s := strings.TrimSpace(season)
@@ -296,12 +299,7 @@ func (c *APIClient) EventsSeason(ctx context.Context, leagueID, season string) (
 	}
 	cacheKey := id + ":" + s
 	events, err := c.seasonEvents.Load(ctx, cacheKey, seasonCacheTTL, func() ([]Event, error) {
-		parsed, err := fetchList[Event](ctx, c, "eventsseason.php", url.Values{"id": {id}, "s": {s}}, "events")
-		if err != nil {
-			return nil, err
-		}
-		c.cacheEvents(parsed)
-		return parsed, nil
+		return fetchList[Event](ctx, c, "eventsseason.php", url.Values{"id": {id}, "s": {s}}, "events")
 	})
 	if err != nil {
 		return nil, err

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -151,7 +152,13 @@ func newFakeSportsDB(t *testing.T) *fakeSportsDB {
 
 		case "eventsseason.php":
 			key := r.URL.Query().Get("id") + ":" + r.URL.Query().Get("s")
-			_ = json.NewEncoder(w).Encode(map[string]any{"events": f.season[key]})
+			// The real endpoint omits these fields.
+			rows := slices.Clone(f.season[key])
+			for i := range rows {
+				rows[i].StrDescriptionEN, rows[i].StrCity, rows[i].StrResult = "", "", ""
+				rows[i].StrFanart, rows[i].StrSquare, rows[i].StrBanner = "", "", ""
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"events": rows})
 
 		case "lookupleague.php":
 			id := r.URL.Query().Get("id")
@@ -185,14 +192,14 @@ func (f *fakeSportsDB) client(cfg Config) *Client {
 	return NewClient(WithAPIClient(api), WithConfig(cfg))
 }
 
-func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing.T) {
+func TestMoviePipelineSearchGetMetadataAndImagesUsesTwoHTTPRequests(t *testing.T) {
 	t.Parallel()
 
 	fake := newFakeSportsDB(t)
 	client := fake.client(DefaultConfig())
 	ctx := context.Background()
 
-	// 1. Search resolves UFC 300 in 1 call and warms the event cache.
+	// 1. Search resolves UFC 300 from the season list in 1 call.
 	results, err := client.Search(ctx, SearchRequest{
 		Query:    "UFC 300: Alpha vs. Beta",
 		ItemType: "movie",
@@ -208,7 +215,7 @@ func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing
 		t.Fatalf("expected http->https upgrade on poster, got %q", results[0].ImageURL)
 	}
 
-	// 2. GetMetadata hits the warm event cache (0 extra HTTP calls) and stays spoiler-free.
+	// 2. GetMetadata looks up the full event (1 call) and stays spoiler-free.
 	meta, err := client.GetMetadata(ctx, MetadataRequest{
 		ProviderID: "100300",
 		ItemType:   "movie",
@@ -250,7 +257,7 @@ func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing
 		t.Fatalf("Videos = %+v", meta.Videos)
 	}
 
-	// 3. GetImages also hits cache (still 1 HTTP call total!).
+	// 3. GetImages reuses that lookup.
 	images, err := client.GetImages(ctx, ImageRequest{
 		ProviderID: "100300",
 		ItemType:   "movie",
@@ -261,8 +268,8 @@ func TestMoviePipelineSearchGetMetadataAndImagesUsesSingleHTTPRequest(t *testing
 	if len(images) != 7 {
 		t.Fatalf("GetImages() count = %d, want 7 (poster, fanart backdrop, thumb backdrop, logo, banner, thumb, square thumb)", len(images))
 	}
-	if got := fake.hits.Load(); got != 1 {
-		t.Fatalf("total HTTP calls for Search+GetMetadata+GetImages = %d, want 1", got)
+	if got := fake.hits.Load(); got != 2 {
+		t.Fatalf("total HTTP calls for Search+GetMetadata+GetImages = %d, want 2", got)
 	}
 }
 
@@ -636,6 +643,39 @@ func TestSanitizeArtworkURLAndYouTubeNegativeCases(t *testing.T) {
 		if ok != tt.wantOK || vid.SiteKey != tt.wantID {
 			t.Errorf("parseYouTubeVideo(%q) = (%q, %v), want (%q, %v)", tt.in, vid.SiteKey, ok, tt.wantID, tt.wantOK)
 		}
+	}
+}
+
+// Season rows omit fanart, descriptions, and more, so a filename match found in
+// one must be completed from the event itself.
+func TestFilePathMatchFromSeasonListReturnsFullEvent(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	client := fake.client(DefaultConfig())
+	req := MetadataRequest{
+		ItemType:    "movie",
+		ProviderIDs: map[string]string{"tmdb": "999999"},
+		FilePath:    "/sports/UFC 300 Alpha vs Beta (2024)/UFC.300.Alpha.vs.Beta.2024.mkv",
+	}
+	full := fake.events["100300"]
+
+	meta, err := client.GetMetadata(t.Context(), req)
+	if err != nil || meta == nil {
+		t.Fatalf("GetMetadata() = (%+v, %v)", meta, err)
+	}
+	if meta.Overview != full.StrDescriptionEN || meta.BackdropURL != full.StrFanart {
+		t.Errorf("GetMetadata() = (overview %q, backdrop %q), want the full event's", meta.Overview, meta.BackdropURL)
+	}
+	if got := fake.hits.Load(); got != 2 {
+		t.Errorf("hits = %d, want 2 (season list and event)", got)
+	}
+
+	// The season row still identifies the file when the event cannot be loaded.
+	delete(fake.events, "100300")
+	meta, err = fake.client(DefaultConfig()).GetMetadata(t.Context(), req)
+	if err != nil || meta == nil || meta.ProviderID != "100300" {
+		t.Errorf("GetMetadata() without lookup = (%+v, %v), want event 100300", meta, err)
 	}
 }
 

@@ -198,8 +198,15 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 	if len(ranked) == 0 || (len(ranked) > 1 && ranked[0].score == ranked[1].score) {
 		return nil, nil
 	}
-	c.recordExternalEventIDs(req.ProviderIDs, ranked[0].event.IDEvent)
-	return eventToMetadataResult(ranked[0].event, cfg), nil
+	matched := ranked[0].event
+	c.recordExternalEventIDs(req.ProviderIDs, matched.IDEvent)
+	// A match from a season list lacks artwork and text. If the full event is out
+	// of reach right now, the partial one still attaches the ID, and the next
+	// refresh fills in the rest.
+	if ev, err := c.api.LookupEvent(ctx, matched.IDEvent); err == nil && ev != nil {
+		matched = *ev
+	}
+	return eventToMetadataResult(matched, cfg), nil
 }
 
 // GetImages returns available artwork for an identified event (movie/episode)

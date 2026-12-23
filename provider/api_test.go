@@ -267,9 +267,9 @@ func TestAPIClientSingleFlightCoalescesConcurrentSeasonRequests(t *testing.T) {
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("upstream hits = %d, want 1", got)
 	}
-	// Event returned by EventsSeason should also warm the eventsByID cache.
-	if ev, ok := api.eventsByID.Get("200101"); !ok || ev == nil || ev.StrEvent != "UFC 310 Alpha vs Beta" {
-		t.Fatalf("eventsByID.Get(200101) = (%+v, %v), want cached event", ev, ok)
+	// Season rows are incomplete and must not be served as full events.
+	if ev, ok := api.eventsByID.Get("200101"); ok {
+		t.Fatalf("eventsByID.Get(200101) = %+v, want no entry", ev)
 	}
 }
 
