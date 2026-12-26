@@ -23,7 +23,6 @@ jobs:
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       version: ${{ steps.check.outputs.version }}
-      expected_files: ${{ steps.check.outputs.expected_files }}
       notes: ${{ steps.check.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +30,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate release tag, main ancestry, notes, and platforms
+      - name: Validate release tag, main ancestry, and notes
         id: check
         run: |
           set -euo pipefail
@@ -64,29 +63,9 @@ jobs:
           fi
           notes_b64="$(base64 -w 0 "$RUNNER_TEMP/notes.md")"
 
-          mapfile -t platform_list < <(jq -r '.supported_platforms[] | "\(.os)/\(.arch)"' manifest.json | LC_ALL=C sort)
-          if [ "${#platform_list[@]}" -eq 0 ]; then
-            echo "manifest.json declares no supported platforms." >&2
-            exit 1
-          fi
-          expected_files=()
-          for p in "${platform_list[@]}"; do
-            if [[ ! "$p" =~ ^[a-z0-9]+/[a-z0-9]+$ ]]; then
-              echo "Invalid platform in manifest.json: ${p}" >&2
-              exit 1
-            fi
-            expected_files+=("plugin-${p/\//-}")
-          done
-          if [ "$(printf '%s\n' "${platform_list[@]}" | LC_ALL=C sort -u | wc -l)" -ne "${#platform_list[@]}" ]; then
-            echo "manifest.json declares duplicate supported platforms." >&2
-            exit 1
-          fi
-          mapfile -t expected_files < <(printf '%s\n' "${expected_files[@]}" | LC_ALL=C sort)
-
           {
             printf 'tag=%s\n' "$tag"
             printf 'version=%s\n' "$version"
-            printf 'expected_files=%s\n' "${expected_files[*]}"
             printf 'notes=%s\n' "$notes_b64"
           } >> "$GITHUB_OUTPUT"
 
@@ -157,7 +136,7 @@ jobs:
   # Isolated signing job: no checkout and no binary download. Signs only the
   # validated SHA-256 digests emitted by the build job.
   attest:
-    needs: [guard, build]
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -167,33 +146,17 @@ jobs:
     outputs:
       bundle: ${{ steps.bundle.outputs.bundle }}
     steps:
-      - name: Validate checksums against manifest platforms
+      - name: Validate checksums
         env:
           CHECKSUMS_B64: ${{ needs.build.outputs.checksums }}
-          EXPECTED_FILES: ${{ needs.guard.outputs.expected_files }}
         run: |
           set -euo pipefail
           printf '%s' "$CHECKSUMS_B64" | base64 -d > "$RUNNER_TEMP/checksums.txt"
 
-          actual_files=()
-          while IFS= read -r line || [ -n "$line" ]; do
-            if [[ ! "$line" =~ ^[0-9a-f]{64}\ \ plugin-[a-z0-9]+-[a-z0-9]+$ ]]; then
-              echo "Malformed checksum line: ${line}" >&2
-              exit 1
-            fi
-            actual_files+=("${line#*  }")
-          done < "$RUNNER_TEMP/checksums.txt"
-
-          read -ra expected_files <<< "$EXPECTED_FILES"
-          if [ "${#expected_files[@]}" -eq 0 ]; then
-            echo "Expected files list is empty." >&2
-            exit 1
-          fi
-
-          actual_sorted="$(printf '%s\n' "${actual_files[@]}" | LC_ALL=C sort)"
-          expected_sorted="$(printf '%s\n' "${expected_files[@]}" | LC_ALL=C sort)"
-          if [ "${#actual_files[@]}" -eq 0 ] || [ "$actual_sorted" != "$expected_sorted" ]; then
-            echo "Checksum file list does not match manifest platforms." >&2
+          if [ ! -s "$RUNNER_TEMP/checksums.txt" ] ||
+            grep -Evq '^[0-9a-f]{64}  plugin-[a-z0-9]+-[a-z0-9]+$' "$RUNNER_TEMP/checksums.txt"; then
+            echo "Invalid checksums:" >&2
+            cat "$RUNNER_TEMP/checksums.txt" >&2
             exit 1
           fi
 
@@ -249,38 +212,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.guard.outputs.tag }}
-          EXPECTED_FILES: ${{ needs.guard.outputs.expected_files }}
           CHECKSUMS_B64: ${{ needs.build.outputs.checksums }}
           BUNDLE_B64: ${{ needs.attest.outputs.bundle }}
           NOTES_B64: ${{ needs.guard.outputs.notes }}
         run: |
           set -euo pipefail
 
-          read -ra expected_files <<< "$EXPECTED_FILES"
-          if [ "${#expected_files[@]}" -eq 0 ]; then
-            echo "Expected files list is empty." >&2
-            exit 1
-          fi
+          # Exactly one binary per declared platform, and exactly the signed ones.
+          export LC_ALL=C
+          printf '%s' "$CHECKSUMS_B64" | base64 -d > "$RUNNER_TEMP/checksums.txt"
+          diff -u \
+            <(jq -er '.supported_platforms[] | "plugin-\(.os)-\(.arch)"' manifest.json | sort) \
+            <(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+          diff -u "$RUNNER_TEMP/checksums.txt" <(cd dist && sha256sum -- *)
 
-          mapfile -t actual_files < <(find dist -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
-          expected_sorted="$(printf '%s\n' "${expected_files[@]}" | LC_ALL=C sort)"
-          actual_sorted="$(printf '%s\n' "${actual_files[@]}")"
-          if [ "${#actual_files[@]}" -eq 0 ] || [ "$actual_sorted" != "$expected_sorted" ]; then
-            echo "Downloaded files in dist/ do not match expected release binaries." >&2
-            exit 1
-          fi
-          for f in "${actual_files[@]}"; do
-            if [ ! -f "dist/${f}" ] || [ -L "dist/${f}" ]; then
-              echo "Expected regular file: dist/${f}" >&2
-              exit 1
-            fi
-          done
-
-          printf '%s' "$CHECKSUMS_B64" | base64 -d > dist/checksums.txt
+          cp "$RUNNER_TEMP/checksums.txt" dist/checksums.txt
           printf '%s' "$BUNDLE_B64" | base64 -d > dist/plugin.sigstore.json
           printf '%s' "$NOTES_B64" | base64 -d > "$RUNNER_TEMP/notes.md"
-
-          (cd dist && sha256sum --check --strict checksums.txt)
 
           while IFS= read -r asset; do
             gh attestation verify "dist/${asset}" \
