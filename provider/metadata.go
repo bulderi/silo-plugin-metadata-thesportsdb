@@ -38,7 +38,6 @@ func eventToSearchResult(ev Event) SearchResult {
 	alt := strings.TrimSpace(ev.StrEventAlternate)
 	return SearchResult{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{CapabilityID: id},
 		Title:            title,
 		OriginalTitle:    alt,
 		TitleAliases:     eventTitleAliases(alt, title),
@@ -89,7 +88,6 @@ func eventToMetadataResult(ev Event, cfg Config) *Result {
 
 	return &Result{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{CapabilityID: id},
 		ItemType:         "movie",
 		Title:            title,
 		OriginalTitle:    alt,
@@ -174,7 +172,6 @@ func leagueSummaryToSearchResult(m LeagueSummary) (SearchResult, bool) {
 	}
 	return SearchResult{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{CapabilityID: id},
 		Title:            title,
 		TitleAliases:     alternateTitleAliases(m.StrLeagueAlternate, title),
 		TitleLanguage:    "en",
@@ -230,7 +227,6 @@ func leagueToMetadataResult(l League, seasonCount int) *Result {
 
 	return &Result{
 		ProviderID:       id,
-		ProviderIDs:      map[string]string{CapabilityID: id},
 		ItemType:         "series",
 		Title:            title,
 		TitleAliases:     aliases,
@@ -538,7 +534,8 @@ func validISODate(raw string) string {
 		return ""
 	}
 	date := raw[:10]
-	if _, err := time.Parse(time.DateOnly, date); err != nil {
+	// PostgreSQL has no year 0, which Go accepts.
+	if day, err := time.Parse(time.DateOnly, date); err != nil || day.Year() == 0 {
 		return ""
 	}
 	return date

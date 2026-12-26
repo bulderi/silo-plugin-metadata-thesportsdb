@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,6 +83,13 @@ func TestParseEventFromFilePath(t *testing.T) {
 			name:      "scene folder yields to readable event filename",
 			path:      "/media/sports/UFC.300.2024.1080p.WEB-DL/UFC 300 Alpha vs Beta (2024).mkv",
 			wantTitle: "UFC 300 Alpha vs Beta",
+			wantYear:  2024,
+			wantOK:    true,
+		},
+		{
+			name:      "full date is no event number",
+			path:      "/media/fights/ONE.2024.10.12.Rivera.vs.Carter.1080p.mkv",
+			wantTitle: "ONE Rivera vs Carter",
 			wantYear:  2024,
 			wantOK:    true,
 		},
@@ -291,6 +299,135 @@ func TestScoreEventMatch(t *testing.T) {
 			maxScore: minFilePathMatchScore - 0.01,
 		},
 		{
+			name:   "single-digit number does not match a longer one",
+			query:  "Glory 7",
+			event:  Event{IDEvent: "122", StrEvent: "GLORY 77", DateEvent: "2021-01-30"},
+			wantOK: false,
+		},
+		{
+			name:   "different night of the same event is another event",
+			query:  "WrestleMania 40 Night 2",
+			year:   2024,
+			event:  Event{IDEvent: "123", StrEvent: "WrestleMania 40 Night 1", DateEvent: "2024-04-06"},
+			wantOK: false,
+		},
+		{
+			name:   "number in the alternate name counts too",
+			query:  "WrestleMania 40 Night 2",
+			year:   2024,
+			event:  Event{IDEvent: "124", StrEvent: "WrestleMania Philadelphia", StrEventAlternate: "WrestleMania 40 Night 1", DateEvent: "2024-04-06"},
+			wantOK: false,
+		},
+		{
+			name:   "matchup on a differently numbered card is another event",
+			query:  "Glory 7 Rivera vs. Carter",
+			event:  Event{IDEvent: "125", StrEvent: "GLORY 77 Rivera vs Carter", DateEvent: "2021-01-30"},
+			wantOK: false,
+		},
+		{
+			name:     "leading zero is the same number",
+			query:    "Formula 1 Round 05 Monaco Grand Prix",
+			year:     2024,
+			event:    Event{IDEvent: "126", StrEvent: "Formula 1 Round 5 Monaco Grand Prix", DateEvent: "2024-05-26"},
+			wantOK:   true,
+			minScore: 0.80,
+		},
+		{
+			name:     "single letter tells series apart",
+			query:    "Formula E Monaco",
+			year:     2024,
+			event:    Event{IDEvent: "127", StrEvent: "Formula 1 Monaco Grand Prix", DateEvent: "2024-05-26"},
+			wantOK:   true,
+			maxScore: minFilePathMatchScore - 0.01,
+		},
+		{
+			name:     "same words never outrank the exact title",
+			query:    "The Masters Final",
+			year:     2024,
+			event:    Event{IDEvent: "128", StrEvent: "Final of the Masters", DateEvent: "2024-04-14"},
+			wantOK:   true,
+			minScore: minFilePathMatchScore,
+			maxScore: 0.98,
+		},
+		{
+			name:     "missing number is no conflict",
+			query:    "UFC on FX Rivera vs. Carter 2",
+			year:     2024,
+			event:    Event{IDEvent: "129", StrEvent: "UFC on FX 4 Rivera vs Carter", DateEvent: "2024-04-14"},
+			wantOK:   true,
+			minScore: minFilePathMatchScore,
+		},
+		{
+			name:     "accents and dotless i match their ASCII spelling",
+			query:    "Yılmaz vs. Álvarez",
+			year:     2024,
+			event:    Event{IDEvent: "130", StrEvent: "Yilmaz vs Alvarez", DateEvent: "2024-04-14"},
+			wantOK:   true,
+			minScore: 0.95,
+		},
+		{
+			name:     "initial does not hide a shared surname",
+			query:    "J. Rivera vs. Carter",
+			year:     2024,
+			event:    Event{IDEvent: "132", StrEvent: "Jake Rivera vs Sam Carter", DateEvent: "2024-04-14"},
+			wantOK:   true,
+			minScore: minFilePathMatchScore,
+		},
+		{
+			name:     "different years in the titles are judged by date",
+			query:    "Desert Rally 2024 Prologue",
+			year:     2024,
+			event:    Event{IDEvent: "133", StrEvent: "Desert Rally 2025 Prologue", DateEvent: "2024-12-30"},
+			wantOK:   true,
+			minScore: minSearchResultScore,
+		},
+		{
+			name:     "surname before a first-fight number",
+			query:    "Rivera vs. Carter 1",
+			year:     2024,
+			event:    Event{IDEvent: "134", StrEvent: "Alex Rivera vs Sam Carter", DateEvent: "2024-05-18"},
+			wantOK:   true,
+			minScore: 0.90,
+		},
+		{
+			name:     "surname before a rematch number and a broadcast word",
+			query:    "Rivera vs. Carter 2 PPV",
+			year:     2024,
+			event:    Event{IDEvent: "135", StrEvent: "Alex Rivera vs Sam Carter 2", DateEvent: "2024-12-21"},
+			wantOK:   true,
+			minScore: 0.90,
+		},
+		{
+			name:     "unrelated number in the alternate name is ignored",
+			query:    "WrestleMania 40 Night 2",
+			year:     2024,
+			event:    Event{IDEvent: "136", StrEvent: "WWE WrestleMania 40 Night 2", StrEventAlternate: "WWE Event 5", DateEvent: "2024-04-07"},
+			wantOK:   true,
+			minScore: 0.90,
+		},
+		{
+			name:     "number the event leaves out is no conflict",
+			query:    "WWE WrestleMania 40 Night 2 Philadelphia",
+			year:     2024,
+			event:    Event{IDEvent: "138", StrEvent: "WWE WrestleMania 40 Philadelphia", DateEvent: "2024-04-07"},
+			wantOK:   true,
+			minScore: minFilePathMatchScore,
+		},
+		{
+			name:   "number repeated in the title still differs",
+			query:  "Formula 1 Bahrain Race 2",
+			year:   2024,
+			event:  Event{IDEvent: "137", StrEvent: "Formula 1 Bahrain Race 1", DateEvent: "2024-03-02"},
+			wantOK: false,
+		},
+		{
+			name:   "UFC on ESPN+ is not UFC on ESPN",
+			query:  "UFC on ESPN+ 8",
+			year:   2020,
+			event:  Event{IDEvent: "131", StrEvent: "UFC on ESPN 8 Rivera vs Carter", DateEvent: "2020-05-16"},
+			wantOK: false,
+		},
+		{
 			name:   "fractional UFC 7.5 rejects wrong year unnumbered special",
 			query:  "UFC 7.5: The Ultimate Ultimate",
 			year:   1995,
@@ -334,6 +471,8 @@ func TestTitleNumberedCard(t *testing.T) {
 		"UFC Fight Night Alpha":       {"", ""},
 		"UFC 300th Anniversary":       {"", ""},
 		"Everyone 5":                  {"", ""},
+		"Formula One 2024":            {"", ""},
+		"UFC on ESPN+ 8":              {"UFC on ESPN Plus 8", "UFC on ESPN Plus 8"},
 		"Marcus Vega vs Ivan Novak 2": {"", ""},
 	} {
 		got := parseTitle(title)
@@ -353,20 +492,22 @@ func TestTitleAuxiliary(t *testing.T) {
 	t.Parallel()
 
 	for title, want := range map[string]bool{
-		"UFC 300 Prelims":                 true,
-		"UFC.300.Early.Prelim":            true,
-		"UFC 300 Weigh-Ins":               true,
-		"UFC 300 Weighin":                 true,
-		"UFC 300 Preliminary Card":        true,
-		"UFC 300 Post-Fight Show":         true,
-		"UFC 300 - Behind the Scenes":     true,
-		"UFC 300's Promo's":               true,
-		"UFC 300 [Prelims]":               false,
-		"UFC 300 Preliminary":             false,
-		"Behind the Mask":                 false,
-		"UFC Fight Night Alpha vs. Beta":  false,
-		"Fight of the Conference Pressed": false,
-		"":                                false,
+		"UFC 300 Prelims":                  true,
+		"UFC.300.Early.Prelim":             true,
+		"UFC 300 Weigh-Ins":                true,
+		"UFC 300 Weighin":                  true,
+		"UFC 300 Preliminary Card":         true,
+		"UFC 300 Post-Fight Show":          true,
+		"UFC 300 - Behind the Scenes":      true,
+		"UFC 300's Promo's":                true,
+		"UFC 300 'Weigh In'":               true,
+		"UFC 300 Early 'Behind the Scenes": true,
+		"UFC 300 [Prelims]":                false,
+		"UFC 300 Preliminary":              false,
+		"Behind the Mask":                  false,
+		"UFC Fight Night Alpha vs. Beta":   false,
+		"Fight of the Conference Pressed":  false,
+		"":                                 false,
 	} {
 		if got := isAuxiliaryEvent(title); got != want {
 			t.Errorf("isAuxiliaryEvent(%q) = %v, want %v", title, got, want)
@@ -418,6 +559,15 @@ func TestBuildSearchQueries(t *testing.T) {
 	}
 	if boxing[1].Query != "marcus vega vs ivan novak" || boxing[1].Season != "2025" {
 		t.Fatalf("boxing[1] = %+v, want sequel-stripped + season", boxing[1])
+	}
+
+	// The title as written comes first with and without a year.
+	var yearless []string
+	for _, q := range buildSearchQueries(parseTitle("Marcus Vega vs. Iván Novak"), "") {
+		yearless = append(yearless, q.Query)
+	}
+	if want := []string{"Marcus Vega vs Ivan Novak", "ivan novak vs marcus vega", "Marcus Vega vs Iván Novak", "vega vs novak"}; !slices.Equal(yearless, want) {
+		t.Fatalf("yearless queries = %q, want %q", yearless, want)
 	}
 
 	frac := buildSearchQueries(parseTitle("UFC 7.5: The Ultimate Ultimate"), "1995")

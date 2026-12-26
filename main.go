@@ -48,16 +48,9 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 	if err != nil {
 		return nil, lookupStatus(err)
 	}
-	if len(results) == 0 {
-		return &pluginv1.SearchMetadataResponse{}, nil
-	}
 
 	out := make([]*pluginv1.ProviderSearchResult, 0, len(results))
 	for _, r := range results {
-		ids, err := stringStruct(r.ProviderIDs)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "encode search provider ids: %v", err)
-		}
 		out = append(out, &pluginv1.ProviderSearchResult{
 			ProviderId:       r.ProviderID,
 			Title:            r.Title,
@@ -68,7 +61,7 @@ func (s *metadataServer) Search(ctx context.Context, req *pluginv1.SearchMetadat
 			Year:             clampInt32(r.Year),
 			ImageUrl:         r.ImageURL,
 			Overview:         r.Overview,
-			ProviderIds:      ids,
+			ProviderIds:      ownID(r.ProviderID),
 		})
 	}
 	return &pluginv1.SearchMetadataResponse{Results: out}, nil
@@ -88,11 +81,7 @@ func (s *metadataServer) GetMetadata(ctx context.Context, req *pluginv1.GetMetad
 		return &pluginv1.GetMetadataResponse{}, nil
 	}
 
-	item, err := metadataItemFromResult(result)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "encode metadata item: %v", err)
-	}
-	return &pluginv1.GetMetadataResponse{Item: item}, nil
+	return &pluginv1.GetMetadataResponse{Item: metadataItemFromResult(result)}, nil
 }
 
 func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesRequest) (*pluginv1.GetImagesResponse, error) {
@@ -110,25 +99,15 @@ func (s *metadataServer) GetImages(ctx context.Context, req *pluginv1.GetImagesR
 	if err != nil {
 		return nil, lookupStatus(err)
 	}
-	if len(images) == 0 {
-		return &pluginv1.GetImagesResponse{}, nil
-	}
 
 	records := make([]*pluginv1.ImageRecord, 0, len(images))
 	for _, img := range images {
-		rec := &pluginv1.ImageRecord{
+		records = append(records, &pluginv1.ImageRecord{
 			Kind:     img.Kind,
 			Url:      img.URL,
 			Language: img.Language,
-		}
-		if img.Rating > 0 {
-			md, err := structpb.NewStruct(map[string]any{"rating": img.Rating})
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "encode image metadata: %v", err)
-			}
-			rec.Metadata = md
-		}
-		records = append(records, rec)
+			Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{"rating": structpb.NewNumberValue(img.Rating)}},
+		})
 	}
 	return &pluginv1.GetImagesResponse{Images: records}, nil
 }
@@ -141,19 +120,12 @@ func (s *metadataServer) GetSeasons(ctx context.Context, req *pluginv1.GetSeason
 	if err != nil {
 		return nil, lookupStatus(err)
 	}
-	if len(seasons) == 0 {
-		return &pluginv1.GetSeasonsResponse{}, nil
-	}
 
 	records := make([]*pluginv1.SeasonRecord, 0, len(seasons))
 	for _, season := range seasons {
-		ids, err := stringStruct(map[string]string{provider.CapabilityID: season.ProviderID})
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "encode season provider ids: %v", err)
-		}
 		records = append(records, &pluginv1.SeasonRecord{
 			ProviderId:   season.ProviderID,
-			ProviderIds:  ids,
+			ProviderIds:  ownID(season.ProviderID),
 			SeasonNumber: clampInt32(season.SeasonNumber),
 			Title:        season.Title,
 			AirDate:      season.AirDate,
@@ -171,19 +143,12 @@ func (s *metadataServer) GetEpisodes(ctx context.Context, req *pluginv1.GetEpiso
 	if err != nil {
 		return nil, lookupStatus(err)
 	}
-	if len(episodes) == 0 {
-		return &pluginv1.GetEpisodesResponse{}, nil
-	}
 
 	records := make([]*pluginv1.EpisodeRecord, 0, len(episodes))
 	for _, ep := range episodes {
-		ids, err := stringStruct(map[string]string{provider.CapabilityID: ep.ProviderID})
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "encode episode provider ids: %v", err)
-		}
 		records = append(records, &pluginv1.EpisodeRecord{
 			ProviderId:       ep.ProviderID,
-			ProviderIds:      ids,
+			ProviderIds:      ownID(ep.ProviderID),
 			SeasonNumber:     clampInt32(ep.SeasonNumber),
 			EpisodeNumber:    clampInt32(ep.EpisodeNumber),
 			Title:            ep.Title,
@@ -217,9 +182,6 @@ func (s *metadataServer) ResolveImageURLs(_ context.Context, req *pluginv1.Resol
 }
 
 func lookupStatus(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return status.FromContextError(err).Err()
-	}
 	var code codes.Code
 	switch {
 	case errors.Is(err, provider.ErrRateLimited):
@@ -231,7 +193,7 @@ func lookupStatus(err error) error {
 	case errors.Is(err, provider.ErrUnusableAnswer):
 		code = codes.Internal
 	default:
-		return err
+		return status.FromContextError(err).Err()
 	}
 	return status.Error(code, err.Error())
 }
@@ -285,16 +247,7 @@ func configFromEntries(entries []*pluginv1.ConfigEntry) provider.Config {
 	return cfg
 }
 
-func metadataItemFromResult(result *provider.Result) (*pluginv1.MetadataItem, error) {
-	ids, err := stringStruct(result.ProviderIDs)
-	if err != nil {
-		return nil, err
-	}
-	extra, err := metadataStruct(result)
-	if err != nil {
-		return nil, err
-	}
-
+func metadataItemFromResult(result *provider.Result) *pluginv1.MetadataItem {
 	videos := make([]*pluginv1.VideoRecord, 0, len(result.Videos))
 	for _, v := range result.Videos {
 		videos = append(videos, &pluginv1.VideoRecord{
@@ -310,7 +263,7 @@ func metadataItemFromResult(result *provider.Result) (*pluginv1.MetadataItem, er
 
 	return &pluginv1.MetadataItem{
 		ProviderId:       result.ProviderID,
-		ProviderIds:      ids,
+		ProviderIds:      ownID(result.ProviderID),
 		ItemType:         result.ItemType,
 		Title:            result.Title,
 		OriginalTitle:    result.OriginalTitle,
@@ -327,36 +280,30 @@ func metadataItemFromResult(result *provider.Result) (*pluginv1.MetadataItem, er
 		Studios:          result.Studios,
 		Countries:        result.Countries,
 		OriginalLanguage: result.OriginalLanguage,
-		Metadata:         extra,
+		Metadata:         metadataStruct(result),
 		Videos:           videos,
 		PosterPath:       result.PosterURL,
 		BackdropPath:     result.BackdropURL,
 		LogoPath:         result.LogoURL,
-	}, nil
+	}
 }
 
-func metadataStruct(result *provider.Result) (*structpb.Struct, error) {
-	fields := make(map[string]any)
+func metadataStruct(result *provider.Result) *structpb.Struct {
+	fields := map[string]*structpb.Value{}
 	if len(result.Keywords) > 0 {
-		kw := make([]any, len(result.Keywords))
-		for i, k := range result.Keywords {
-			kw[i] = k
+		list := &structpb.ListValue{}
+		for _, keyword := range result.Keywords {
+			list.Values = append(list.Values, structpb.NewStringValue(keyword))
 		}
-		fields["keywords"] = kw
+		fields["keywords"] = structpb.NewListValue(list)
 	}
 	if result.EpisodeLabels != "" {
-		fields["episode_labels"] = result.EpisodeLabels
+		fields["episode_labels"] = structpb.NewStringValue(result.EpisodeLabels)
 	}
-	if len(fields) == 0 {
-		return nil, nil
-	}
-	return structpb.NewStruct(fields)
+	return &structpb.Struct{Fields: fields}
 }
 
 func protoAliases(aliases []provider.TitleAlias) []*pluginv1.TitleAlias {
-	if len(aliases) == 0 {
-		return nil
-	}
 	out := make([]*pluginv1.TitleAlias, 0, len(aliases))
 	for _, a := range aliases {
 		out = append(out, &pluginv1.TitleAlias{
@@ -378,21 +325,9 @@ func clampInt32(v int) int32 {
 	return int32(v)
 }
 
-func stringStruct(value map[string]string) (*structpb.Struct, error) {
-	if len(value) == 0 {
-		return nil, nil
-	}
-	converted := make(map[string]any, len(value))
-	for k, v := range value {
-		if v == "" {
-			continue
-		}
-		converted[k] = v
-	}
-	if len(converted) == 0 {
-		return nil, nil
-	}
-	return structpb.NewStruct(converted)
+// ownID returns the provider IDs of something this plugin identified.
+func ownID(id string) *structpb.Struct {
+	return &structpb.Struct{Fields: map[string]*structpb.Value{provider.CapabilityID: structpb.NewStringValue(id)}}
 }
 
 func stringMapFromStruct(value *structpb.Struct) map[string]string {

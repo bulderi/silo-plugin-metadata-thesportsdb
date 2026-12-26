@@ -303,8 +303,8 @@ func TestMovieBelowTMDBMatchesByFilePathAndAttachesProviderID(t *testing.T) {
 	if meta == nil {
 		t.Fatal("GetMetadata(FilePath) returned nil, want matched boxing event")
 	}
-	if meta.ProviderID != "100401" || meta.ProviderIDs["thesportsdb"] != "100401" {
-		t.Fatalf("ProviderIDs = (%q, %v), want 100401", meta.ProviderID, meta.ProviderIDs)
+	if meta.ProviderID != "100401" {
+		t.Fatalf("ProviderID = %q, want 100401", meta.ProviderID)
 	}
 	if meta.BackdropURL != "https://r2.thesportsdb.com/images/media/event/thumb/boxing1.jpg" {
 		t.Fatalf("BackdropURL = %q, want strThumb fallback", meta.BackdropURL)
@@ -437,11 +437,6 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 		t.Fatalf("GetEpisodes() = (%+v, %v)", episodes, err)
 	}
 
-	epMeta, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "100300", ItemType: "episode"})
-	if err != nil || epMeta == nil || epMeta.ItemType != "episode" || epMeta.ProviderID != "100300" {
-		t.Fatalf("GetMetadata(episode) = (%+v, %v), want episode 100300", epMeta, err)
-	}
-
 	imgs, err := client.GetImages(ctx, ImageRequest{ProviderID: "4443", ItemType: "series"})
 	if err != nil || len(imgs) != 6 {
 		t.Fatalf("GetImages(series) = (%d, %v), want 6", len(imgs), err)
@@ -458,12 +453,6 @@ func TestSeriesModeLeaguesSeasonsEpisodesAndDisableToggle(t *testing.T) {
 	if sMeta, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "4443", ItemType: "series"}); err != nil || sMeta != nil {
 		t.Fatalf("disabled series GetMetadata = (%+v, %v)", sMeta, err)
 	}
-	if epMetaOff, err := client.GetMetadata(ctx, MetadataRequest{ProviderID: "100300", ItemType: "episode"}); err != nil || epMetaOff != nil {
-		t.Fatalf("disabled series GetMetadata(episode) = (%+v, %v)", epMetaOff, err)
-	}
-	if epImgs, err := client.GetImages(ctx, ImageRequest{ProviderID: "100300", ItemType: "episode"}); err != nil || len(epImgs) != 0 {
-		t.Fatalf("disabled series GetImages(episode) = (%+v, %v)", epImgs, err)
-	}
 	if fake.hits.Load() != hitsBefore {
 		t.Fatalf("disabled series mode made HTTP calls")
 	}
@@ -476,6 +465,10 @@ func TestSeriesGetMetadataPropagatesSeasonsError(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/lookupleague.php") {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"leagues":[{"idLeague":"4443","strLeague":"UFC","strSport":"Fighting"}]}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/eventsseason.php") {
+			_, _ = w.Write([]byte(`{"events":null}`))
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -495,6 +488,9 @@ func TestSeriesGetMetadataPropagatesSeasonsError(t *testing.T) {
 	})
 	if !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("GetMetadata(series) err = %v, want ErrUnavailable from LeagueSeasons", err)
+	}
+	if _, err := client.GetEpisodes(t.Context(), EpisodesRequest{SeriesProviderID: "4443", SeasonNumber: 2024}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("GetEpisodes() err = %v, want ErrUnavailable from LeagueSeasons", err)
 	}
 }
 
@@ -749,5 +745,52 @@ func TestRankEventMatchesOrdersTiesByID(t *testing.T) {
 			t.Fatalf("input IDs [%s %s]: expected [701 702], got %+v", a.IDEvent, b.IDEvent, ranked)
 		}
 		a, b = b, a
+	}
+}
+
+// The free key lists only a league's five oldest seasons, so the label of a
+// newer one has to follow their format.
+func TestGetEpisodesFindsSplitSeasonMissingFromList(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	fake.seas["4328"] = []SeasonEntry{{StrSeason: "1992"}, {StrSeason: "1993-1994"}}
+	fake.season["4328:1992"] = []Event{{IDEvent: "899", StrEvent: "Alpha vs Beta", DateEvent: "1992-08-16"}}
+	fake.season["4328:2024-2025"] = []Event{{IDEvent: "900", StrEvent: "Alpha vs Beta", DateEvent: "2024-08-16"}}
+	client := fake.client(DefaultConfig())
+
+	episodes, err := client.GetEpisodes(t.Context(), EpisodesRequest{SeriesProviderID: "4328", SeasonNumber: 1992})
+	if err != nil || len(episodes) != 1 {
+		t.Errorf("GetEpisodes(listed season) = (%+v, %v), want one episode", episodes, err)
+	}
+	episodes, err = client.GetEpisodes(t.Context(), EpisodesRequest{SeriesProviderID: "4328", SeasonNumber: 2024})
+	if err != nil || len(episodes) != 1 {
+		t.Errorf("GetEpisodes(split season) = (%+v, %v), want one episode", episodes, err)
+	}
+	// UFC lists single years.
+	delete(fake.season, "4443:2025")
+	fake.season["4443:2026"] = []Event{{IDEvent: "901", StrEvent: "UFC 330", DateEvent: "2026-08-16"}}
+	episodes, err = client.GetEpisodes(t.Context(), EpisodesRequest{SeriesProviderID: "4443", SeasonNumber: 2026})
+	if err != nil || len(episodes) != 1 {
+		t.Errorf("GetEpisodes(plain season) = (%+v, %v), want one episode", episodes, err)
+	}
+}
+
+// The free key's league list holds ten football leagues only.
+func TestSeriesSearchFindsKnownLeagueMissingFromList(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeSportsDB(t)
+	fake.all = nil
+	fake.league["4445"] = League{IDLeague: "4445", StrLeague: "Boxing"}
+	results, err := fake.client(DefaultConfig()).Search(t.Context(), SearchRequest{Query: "UFC", ItemType: "series"})
+	if err != nil || len(results) != 1 || results[0].ProviderID != "4443" {
+		t.Errorf("Search(UFC) = (%+v, %v), want league 4443", results, err)
+	}
+	for _, query := range []string{"UFC Unleashed", "Boxing Day", "First Last vs Other Name"} {
+		results, err := fake.client(DefaultConfig()).Search(t.Context(), SearchRequest{Query: query, ItemType: "series"})
+		if err != nil || len(results) != 0 {
+			t.Errorf("Search(%s) = (%+v, %v), want nothing", query, results, err)
+		}
 	}
 }

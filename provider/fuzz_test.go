@@ -123,7 +123,7 @@ func FuzzParseRetryAfter(f *testing.F) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 
 	f.Fuzz(func(t *testing.T, retryHeader string) {
-		d := parseRetryAfter(retryHeader, now, minRateLimitPause, defaultRateLimitPause)
+		d := parseRetryAfter(retryHeader, now)
 		if d <= 0 || d > maxRateLimitPause {
 			t.Fatalf("parseRetryAfter(%q) = %s, want (0, %s]", retryHeader, d, maxRateLimitPause)
 		}

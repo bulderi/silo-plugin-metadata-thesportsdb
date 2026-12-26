@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -17,6 +18,13 @@ const (
 	leagueIDUFC    = "4443"
 	leagueIDBoxing = "4445"
 )
+
+// knownLeagues are the league IDs by normalized name.
+var knownLeagues = map[string]string{
+	"ufc":                            leagueIDUFC,
+	"ultimate fighting championship": leagueIDUFC,
+	"boxing":                         leagueIDBoxing,
+}
 
 // normalizedText is a name reduced to the form that matching compares.
 type normalizedText struct {
@@ -58,6 +66,8 @@ type matchup struct {
 	sequel string
 }
 
+func (m matchup) names() string { return m.left.name + " " + m.right.name }
+
 type side struct {
 	name   string
 	tokens []string // significant words of name
@@ -73,9 +83,13 @@ var (
 	parenYearRe      = regexp.MustCompile(`\(\s*((?:19|20)\d{2})\s*\)`)
 	standaloneYearRe = regexp.MustCompile(`(?:^|[\s._-])((?:19|20)\d{2})(?:$|[\s._-])`)
 
+	isoDateRe  = regexp.MustCompile(`(?:^|[\s._-])((?:19|20)\d{2})[\s._-](?:0[1-9]|1[0-2])[\s._-](?:0[1-9]|[12]\d|3[01])(?:$|[\s._-])`)
+	espnPlusRe = regexp.MustCompile(`(?i)\bespn\+`)
+
 	// Longer names come first so "UFC Fight Night 293" is not read as "UFC 293".
 	numberedPromotions = []struct{ name, lead string }{
 		{"UFC Fight Night", "ufc fight night "},
+		{"UFC on ESPN Plus", "ufc on espn plus "},
 		{"UFC on ESPN", "ufc on espn "},
 		{"UFC on ABC", "ufc on abc "},
 		{"UFC on FOX", "ufc on fox "},
@@ -93,50 +107,25 @@ var (
 		{"PFL", "pfl "},
 	}
 
-	// auxiliaryPhrases mark events around the main card, up to three words each.
-	auxiliaryPhrases = map[string]bool{
-		"prelim":            true,
-		"prelims":           true,
-		"preliminary card":  true,
-		"countdown":         true,
-		"embedded":          true,
-		"weighin":           true,
-		"weighins":          true,
-		"weigh in":          true,
-		"weigh ins":         true,
-		"press conference":  true,
-		"postfight":         true,
-		"post fight":        true,
-		"prefight":          true,
-		"pre fight":         true,
-		"faceoff":           true,
-		"faceoffs":          true,
-		"face off":          true,
-		"face offs":         true,
-		"preview":           true,
-		"highlight":         true,
-		"highlights":        true,
-		"recap":             true,
-		"bonus":             true,
-		"promo":             true,
-		"interview":         true,
-		"interviews":        true,
-		"behind the scenes": true,
-		"trailer":           true,
+	// auxiliaryPhrases mark events around the main card.
+	auxiliaryPhrases = []string{
+		"prelim", "prelims", "preliminary card", "countdown", "embedded",
+		"weighin", "weighins", "weigh in", "weigh ins", "press conference",
+		"postfight", "post fight", "prefight", "pre fight",
+		"faceoff", "faceoffs", "face off", "face offs",
+		"preview", "highlight", "highlights", "recap", "bonus", "promo",
+		"interview", "interviews", "behind the scenes", "trailer",
 	}
 
-	// releaseTags reliably signal the end of a title in a filename. They
-	// intentionally exclude broadcast brands like ESPN/FOX/ABC that appear inside
-	// legitimate event names such as "UFC on ESPN 65". isReleaseTag adds the tags
-	// that a separator can split.
-	releaseTags = map[string]bool{
-		"2160p": true, "1080p": true, "1080i": true, "720p": true, "576p": true, "480p": true, "4k": true, "uhd": true,
-		"webdl": true, "webrip": true, "hdtv": true, "pdtv": true, "dsr": true, "bluray": true, "bdrip": true, "dvdrip": true, "remux": true,
-		"x264": true, "h264": true, "avc": true, "x265": true, "h265": true, "hevc": true, "av1": true, "xvid": true,
-		"aac": true, "eac3": true, "ac3": true, "ddp": true, "dts": true, "flac": true, "opus": true, "mp3": true,
-		"hdr10": true, "hdr": true, "sdr": true, "10bit": true, "8bit": true,
-		"proper": true, "repack": true, "internal": true,
-	}
+	// releaseTagRe matches tags that reliably signal the end of a title in a
+	// filename. It leaves out broadcast brands like ESPN/FOX/ABC, which appear
+	// inside legitimate event names such as "UFC on ESPN 65".
+	releaseTagRe = regexp.MustCompile(`(?i)(?:^|[\s._-])(?:` +
+		`2160p|1080[pi]|720p|576p|480p|4k|uhd|` +
+		`web[\s._-]?dl|webrip|hdtv|pdtv|dsr|blu[\s._-]?ray|bdrip|dvdrip|remux|` +
+		`[xh]26[45]|h\.26[45]|avc|hevc|av1|xvid|` +
+		`aac|e?ac3|ddp|dts|flac|opus|mp3|hdr10|hdr|sdr|10bit|8bit|` +
+		`proper|repack|internal)(?:$|[\s._-])`)
 
 	// Trailing streaming service tags that appear immediately after a year
 	// token in scene filenames (e.g. "Title.2026.NF.1080p.WEB-DL").
@@ -189,17 +178,13 @@ var (
 		"vi":  "6",
 		"vii": "7",
 	}
-)
 
-func sequelToken(tok string) (string, bool) {
-	if arabic, ok := romanSequel[tok]; ok {
-		return arabic, true
-	}
-	if len(tok) == 1 && tok[0] >= '2' && tok[0] <= '7' {
-		return tok, true
-	}
-	return "", false
-}
+	// foldLetters covers letters that do not decompose into a base and an accent.
+	foldLetters = strings.NewReplacer(
+		"ł", "l", "Ł", "L", "ø", "o", "Ø", "O", "đ", "d", "Đ", "D", "ı", "i",
+		"æ", "ae", "Æ", "AE", "œ", "oe", "Œ", "OE", "ß", "ss",
+	)
+)
 
 // foldDiacritics strips accents and folds common European letters to ASCII
 // equivalents so fighter names like "Procházka" or "Álvarez" match cleanly.
@@ -207,40 +192,12 @@ func foldDiacritics(s string) string {
 	if isASCII(s) {
 		return s
 	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range norm.NFD.String(s) {
+	return foldLetters.Replace(strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Mn, r) {
-			continue
+			return -1
 		}
-		switch r {
-		case 'ł':
-			b.WriteRune('l')
-		case 'Ł':
-			b.WriteRune('L')
-		case 'ø':
-			b.WriteRune('o')
-		case 'Ø':
-			b.WriteRune('O')
-		case 'æ':
-			b.WriteString("ae")
-		case 'Æ':
-			b.WriteString("AE")
-		case 'œ':
-			b.WriteString("oe")
-		case 'Œ':
-			b.WriteString("OE")
-		case 'ß':
-			b.WriteString("ss")
-		case 'đ':
-			b.WriteRune('d')
-		case 'Đ':
-			b.WriteRune('D')
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+		return r
+	}, norm.NFD.String(s)))
 }
 
 func isASCII(s string) bool {
@@ -256,7 +213,7 @@ func isASCII(s string) bool {
 // readable casing, words, and fractional event numbers like "7.5". Words are
 // separated by single spaces.
 func cleanSearchText(s string) string {
-	s = stripBracketTags(s)
+	s = espnPlusRe.ReplaceAllString(stripBracketTags(s), "ESPN Plus")
 	var b strings.Builder
 	b.Grow(len(s))
 	start := -1 // of the current word in s, or -1 between words
@@ -322,20 +279,10 @@ func isFractionalNumberDot(s string, i int) bool {
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
-// normalizeComparable returns a lowercase, diacritic-folded, punctuation-free
-// form with trailing Roman sequel numerals normalized to Arabic digits.
-func normalizeComparable(s string) string {
-	return comparableText(cleanSearchText(foldDiacritics(s)))
-}
-
+// comparableText returns cleaned, folded text in lowercase, without apostrophes
+// and with a trailing Roman sequel numeral as an Arabic digit.
 func comparableText(folded string) string {
-	fields := strings.Fields(lowerWords(folded))
-	if len(fields) >= 2 {
-		if arabic, ok := sequelToken(fields[len(fields)-1]); ok {
-			fields[len(fields)-1] = arabic
-		}
-	}
-	return strings.Join(fields, " ")
+	return replaceTrailingRoman(lowerWords(folded))
 }
 
 func lowerWords(folded string) string {
@@ -343,7 +290,7 @@ func lowerWords(folded string) string {
 }
 
 func normalizeText(s string) normalizedText {
-	text := normalizeComparable(s)
+	text := comparableText(cleanSearchText(foldDiacritics(s)))
 	return normalizedText{text: text, tokens: distinct(significantTokens(text))}
 }
 
@@ -365,14 +312,12 @@ func parseTitle(raw string) eventTitle {
 // while preserving original word casing.
 func replaceTrailingRoman(s string) string {
 	fields := strings.Fields(s)
-	if len(fields) < 2 {
-		return s
+	if last := len(fields) - 1; last > 0 {
+		if arabic, ok := romanSequel[strings.ToLower(fields[last])]; ok {
+			fields[last] = arabic
+		}
 	}
-	if arabic, ok := romanSequel[strings.ToLower(fields[len(fields)-1])]; ok {
-		fields[len(fields)-1] = arabic
-		return strings.Join(fields, " ")
-	}
-	return s
+	return strings.Join(fields, " ")
 }
 
 // findNumberedCard detects numbered events like "ufc 334", "ufc fight night 293",
@@ -392,7 +337,8 @@ func findNumberedCard(text string) numberedCard {
 			if i > 0 && isWordByte(text[i-1]) {
 				continue
 			}
-			if number := leadingCardNumber(text[from:]); number != "" {
+			// "Formula One 2024" is a year, not a ONE card.
+			if number := leadingCardNumber(text[from:]); number != "" && !isYear(number) {
 				return numberedCard{promotion: promotion.name, number: number}
 			}
 		}
@@ -417,6 +363,11 @@ func leadingCardNumber(text string) string {
 		return text[:n]
 	}
 	return ""
+}
+
+// isYear reports whether word is a year from 1900 to 2099.
+func isYear(word string) bool {
+	return len(word) == 4 && isDigitsOnly(word) && (word[:2] == "19" || word[:2] == "20")
 }
 
 func isWordByte(b byte) bool { return isDigit(b) || isASCIILetter(b) }
@@ -457,7 +408,7 @@ func splitMatchup(text string, card numberedCard) matchup {
 		text = stripped
 	}
 	// Strip unnumbered UFC subtitle prefixes before splitting.
-	for _, lead := range []string{"ufc fight night ", "ufc on espn ", "ufc on abc ", "ufc on fox ", "ufc "} {
+	for _, lead := range []string{"ufc fight night ", "ufc on espn plus ", "ufc on espn ", "ufc on abc ", "ufc on fox ", "ufc "} {
 		if rest, ok := strings.CutPrefix(text, lead); ok {
 			text = rest
 			break
@@ -469,14 +420,12 @@ func splitMatchup(text string, card numberedCard) matchup {
 		return matchup{}
 	}
 	var sequel string
-	if i := strings.LastIndexByte(right, ' '); i >= 0 {
-		if arabic, ok := sequelToken(right[i+1:]); ok {
-			right, sequel = right[:i], arabic
-		}
+	if i := len(right) - 2; i > 0 && right[i] == ' ' && right[i+1] >= '2' && right[i+1] <= '7' {
+		right, sequel = right[:i], right[i+1:]
 	}
 	return matchup{
-		left:   side{name: left, tokens: significantTokens(left)},
-		right:  side{name: right, tokens: significantTokens(right)},
+		left:   side{name: left, tokens: nameTokens(left)},
+		right:  side{name: right, tokens: nameTokens(right)},
 		sequel: sequel,
 	}
 }
@@ -501,27 +450,16 @@ func inferKnownLeagueID(t eventTitle) string {
 // queries tailored to TheSportsDB API v1 (which returns best/newest prefix
 // matches and supports an optional season/year filter).
 func buildSearchQueries(t eventTitle, season string) []eventSearchQuery {
-	foldedArabic := replaceTrailingRoman(t.folded)
+	title := replaceTrailingRoman(t.folded)
 
 	var out []eventSearchQuery
-	seen := make(map[string]struct{})
 	add := func(q, s string) {
-		q = strings.TrimSpace(q)
-		if q == "" {
-			return
+		if !slices.ContainsFunc(out, func(have eventSearchQuery) bool { return have.Season == s && strings.EqualFold(have.Query, q) }) {
+			out = append(out, eventSearchQuery{Query: q, Season: s})
 		}
-		key := strings.ToLower(q) + "|" + s
-		if _, dup := seen[key]; dup {
-			return
-		}
-		seen[key] = struct{}{}
-		out = append(out, eventSearchQuery{Query: q, Season: s})
 	}
-
 	addBoth := func(q string) {
-		if season != "" {
-			add(q, season)
-		}
+		add(q, season)
 		add(q, "")
 	}
 
@@ -531,11 +469,9 @@ func buildSearchQueries(t eventTitle, season string) []eventSearchQuery {
 			// TheSportsDB omits ".5" numbers on classic UFC specials (e.g.
 			// "UFC 7.5: The Ultimate Ultimate" -> "Ultimate Ultimate 1995",
 			// "UFC 17.5: Ultimate Brazil" -> "UFC Ultimate Brazil").
-			if sub := cleanFractionalSubtitleQuery(stripNumberedCard(foldedArabic, numbered)); sub != "" {
-				if season != "" {
-					add(sub, season)
-					add(card, season)
-				}
+			if sub := cleanFractionalSubtitleQuery(stripNumberedCard(title, numbered)); sub != "" {
+				add(sub, season)
+				add(card, season)
 				add(sub, "")
 				add(card, "")
 				return out
@@ -544,54 +480,44 @@ func buildSearchQueries(t eventTitle, season string) []eventSearchQuery {
 		// Numbered promotion events (UFC 334, UFC Fight Night 293, etc.) resolve
 		// in one call by prefix; try unseasoned prefix second so ±1 year dates work.
 		addBoth(card)
-		addBoth(foldedArabic)
+		addBoth(title)
 		return out
 	}
 
-	// Non-numbered events (e.g. Boxing headliners, "UFC Fight Night: A vs B").
-	if season != "" {
-		add(foldedArabic, season)
-	}
-
+	accented := replaceTrailingRoman(t.cleaned)
 	m := t.matchup
-	hasVS := m.left.name != ""
-	withSequel := func(base string) string {
-		if m.sequel != "" {
-			return base + " " + m.sequel
-		}
-		return base
-	}
-	if hasVS {
-		baseMatchup := m.left.name + " vs " + m.right.name
-		// If the query had a rematch number ("II"/"2") and a year, also try
-		// without the trailing digit in case TheSportsDB omitted it.
-		if m.sequel != "" && season != "" {
-			add(baseMatchup, season)
-		}
-		// If the title had an unnumbered promotion prefix ("UFC Fight Night: A vs B"),
-		// also try the bare matchup ("A vs B") since TheSportsDB inserts the card number.
-		if withSeq := withSequel(baseMatchup); !strings.EqualFold(withSeq, foldedArabic) {
-			addBoth(withSeq)
-		}
-		// Reversed billing ("B vs A") catches events listed under the other fighter.
-		addBoth(withSequel(m.right.name + " vs " + m.left.name))
+	if m.left.name == "" {
+		addBoth(title)
+		addBoth(accented)
+		return out
 	}
 
-	add(foldedArabic, "")
-
-	if t.cleaned != foldedArabic {
-		addBoth(replaceTrailingRoman(t.cleaned))
+	// Non-numbered matchups (e.g. Boxing headliners, "UFC Fight Night: A vs B").
+	withSequel := func(base string) string { return strings.TrimSpace(base + " " + m.sequel) }
+	matchup := m.left.name + " vs " + m.right.name
+	variants := []string{
+		title,
+		// Without an unnumbered promotion prefix, since TheSportsDB inserts the
+		// card number ("UFC Fight Night 240 A vs B").
+		withSequel(matchup),
+		// Listed under the other fighter.
+		withSequel(m.right.name + " vs " + m.left.name),
 	}
-
-	// Surname-only fallback ("Fury vs Usyk") when both sides have first+last names.
-	if hasVS {
-		l := strings.LastIndexByte(m.left.name, ' ')
-		r := strings.LastIndexByte(m.right.name, ' ')
-		if l >= 0 && r >= 0 {
-			addBoth(withSequel(m.left.name[l+1:] + " vs " + m.right.name[r+1:]))
-		}
+	add(title, season)
+	if season != "" {
+		add(matchup, season) // TheSportsDB may omit the rematch number.
 	}
-
+	for _, q := range variants {
+		add(q, season)
+	}
+	for _, q := range append(variants, accented) {
+		add(q, "")
+	}
+	// Surnames only ("Fury vs Usyk") when both sides have first and last names.
+	l, r := strings.LastIndexByte(m.left.name, ' '), strings.LastIndexByte(m.right.name, ' ')
+	if l >= 0 && r >= 0 {
+		add(withSequel(m.left.name[l+1:]+" vs "+m.right.name[r+1:]), "")
+	}
 	return out
 }
 
@@ -650,6 +576,14 @@ func parsePathSegment(segment string) (eventTitle, int) {
 	// Cut release metadata (1080p, WEB-DL, HDTV, x264, etc.) before cleaning.
 	s = cutReleaseTags(s)
 
+	// Drop a full date whole, or its month would read as an event number.
+	if m := isoDateRe.FindStringSubmatchIndex(s); m != nil {
+		if parsed, err := strconv.Atoi(s[m[2]:m[3]]); err == nil && year == 0 {
+			year = parsed
+		}
+		s = s[:m[0]] + " " + s[m[1]:]
+	}
+
 	// If year was not in parentheses, look for a trailing standalone year token
 	// (common in scene filenames like "UFC.334.Gane.vs.Hokit.2026").
 	if year == 0 {
@@ -676,72 +610,21 @@ func parsePathSegment(segment string) (eventTitle, int) {
 
 // cutReleaseTags cuts s at its first release tag, unless s starts with one.
 func cutReleaseTags(s string) string {
-	for start := 0; start < len(s); {
-		end := nextSeparator(s, start)
-		if isReleaseTag(s, start, end) {
-			if start < 2 {
-				return s
-			}
-			return s[:start-1]
-		}
-		start = end + 1
+	if m := releaseTagRe.FindStringIndex(s); m != nil && m[0] > 0 {
+		return s[:m[0]]
 	}
 	return s
-}
-
-func isReleaseTag(s string, start, end int) bool {
-	word := strings.ToLower(s[start:end])
-	if releaseTags[word] {
-		return true
-	}
-	if end >= len(s) || (word != "web" && word != "blu" && word != "h") {
-		return false
-	}
-	next := strings.ToLower(s[end+1 : nextSeparator(s, end+1)])
-	switch word {
-	case "web":
-		return next == "dl"
-	case "blu":
-		return next == "ray"
-	default:
-		return s[end] == '.' && (next == "264" || next == "265")
-	}
-}
-
-// nextSeparator returns the index of the first separator in s at or after from,
-// or len(s).
-func nextSeparator(s string, from int) int {
-	for from < len(s) && !isSeparator(s[from]) {
-		from++
-	}
-	return from
 }
 
 func isAuxiliaryEvent(s string) bool {
 	return hasAuxiliaryPhrase(cleanSearchText(s))
 }
 
-// hasAuxiliaryPhrase looks up every run of one to three words of cleaned text.
+// hasAuxiliaryPhrase looks for whole phrases in cleaned text.
 func hasAuxiliaryPhrase(cleaned string) bool {
-	text := strings.ReplaceAll(strings.ToLower(cleaned), "'", " ")
-	for start := 0; start < len(text); {
-		end, next := start, len(text)
-		for words := 1; words <= 3 && end < len(text); words++ {
-			if i := strings.IndexByte(text[end+1:], ' '); i >= 0 {
-				end += 1 + i
-			} else {
-				end = len(text)
-			}
-			if words == 1 {
-				next = end + 1
-			}
-			if auxiliaryPhrases[text[start:end]] {
-				return true
-			}
-		}
-		start = next
-	}
-	return false
+	words := strings.Fields(strings.ReplaceAll(strings.ToLower(cleaned), "'", " "))
+	text := " " + strings.Join(words, " ") + " "
+	return slices.ContainsFunc(auxiliaryPhrases, func(phrase string) bool { return strings.Contains(text, " "+phrase+" ") })
 }
 
 func (t eventTitle) looksLikeEvent() bool {

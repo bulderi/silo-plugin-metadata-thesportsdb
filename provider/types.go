@@ -70,7 +70,6 @@ type SearchRequest struct {
 // SearchResult represents one ranked candidate returned to Silo.
 type SearchResult struct {
 	ProviderID       string
-	ProviderIDs      map[string]string
 	Title            string
 	OriginalTitle    string
 	TitleAliases     []TitleAlias
@@ -139,7 +138,6 @@ type Image struct {
 // Result holds normalized metadata returned by GetMetadata.
 type Result struct {
 	ProviderID       string
-	ProviderIDs      map[string]string
 	ItemType         string
 	Title            string
 	OriginalTitle    string

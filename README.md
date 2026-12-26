@@ -29,14 +29,14 @@ Binaries are published for Linux amd64, Linux arm64, macOS arm64, FreeBSD amd64,
 ## Setup
 
 1. Open **Plugins > TheSportsDB Metadata** to optionally configure:
-   - **API v1 Key (optional):** Leave blank to use the free public key (`123`). Add a personal or Patreon API v1 key for faster rate limits (~90 req/min vs ~14 req/min) and complete season listings (`eventsseason.php` is capped at 15 events on key `123`).
+   - **API v1 Key (optional):** Leave blank to use the free public key (`123`). Add a personal or Patreon API v1 key for faster rate limits (~90 req/min vs ~14 req/min) and complete listings. Key `123` lists at most 15 events per season, the five oldest seasons of a league, and ten football leagues.
    - **Include match results in overview (spoilers):** Off by default. Enable only if you want `strResult` appended to overviews.
    - **Use league badge as movie logo:** On by default. Exposes transparent `strLeagueBadge` artwork as the movie logo.
    - **Fall back to event thumbnail as backdrop:** On by default. Uses 16:9 `strThumb` as a lower-priority backdrop when `strFanart` is missing.
    - **Match TMDB/IMDb sports movies by filename:** On by default. Lets the plugin match existing TMDB/IMDb sports movies below TMDB and persist the TheSportsDB event ID.
-   - **Enable league series mode:** On by default. Enables optional league-as-series matching.
+   - **Enable league series mode:** On by default. Enables optional league-as-series matching. On key `123` a search finds only UFC, Boxing, and ten football leagues; other leagues need a personal key.
 2. In your dedicated sports library's **Metadata Providers** chain, enable **TheSportsDB**:
-   - **Below TMDB (recommended for existing sports movie libraries):** Keeps TMDB titles/IDs while filling missing posters, backdrops, league logos, and descriptions from TheSportsDB and exposing TheSportsDB art in the image picker.
+   - **Below TMDB (recommended for existing sports movie libraries):** Keeps TMDB titles/IDs while filling missing posters, backdrops, league logos, and descriptions from TheSportsDB and exposing TheSportsDB art in the image picker. The picker finds that art only for a title refreshed since the plugin last started, and Silo stops an idle plugin after about 30 minutes, so refresh the title first.
    - **Above TMDB or standalone:** Identifies events directly from TheSportsDB via `Search` without requiring a TMDB entry.
 3. Refresh titles in your sports library.
 
@@ -44,6 +44,7 @@ Binaries are published for Linux amd64, Linux arm64, macOS arm64, FreeBSD amd64,
 
 - **Rate-limit friendly and cached.** Requests on the free key (`123`) are conservatively paced (~1 request per 4.2 seconds, burst 1) to stay below Cloudflare's free-tier limit, and pause cleanly on HTTP 429 (`Retry-After`, waiting inline when the request deadline allows or returning `RESOURCE_EXHAUSTED` for short interactive calls). Events returned by `searchevents.php` and `lookupevent.php` stay in an in-memory cache, so `Search` + `GetMetadata` + `GetImages` for one title typically uses one or two HTTP requests, and refreshing a title that already has its event ID uses one.
 - **Season-level caching.** For UFC (`4443`) and Boxing (`4445`) lookups with a year, the plugin caches `eventsseason.php` first (covering the entire year in 1 request on a personal/Patreon key, and up to 15 events per year on key `123`), then falls through to `searchevents.php` for events beyond the free tier's 15-event season cap. Season lists identify an event but omit its description, city, fanart, banner, square art, and result, so the plugin loads the matched event itself with `lookupevent.php`.
+- **Numbers must agree.** A file and an event that each carry a number the other lacks are never linked, so `Glory 7` does not become `GLORY 77` and `WrestleMania 40 Night 2` does not become Night 1.
 - **Ambiguous filenames.** If different event IDs share the highest score, the plugin skips automatic linking. You can still choose an event in manual search. Artwork, date, and event ID only determine the order of tied results. The plugin compares only the events it retrieves. To limit API calls, it can stop after a strong match, so an event outside a partial season listing may go unseen.
 - **No false claims on auxiliary files.** During filename-based matching below TMDB, files labeled as prelims, early prelims, weigh-ins, countdowns, embedded episodes, press conferences, or post-fight shows are skipped so they never collide with the main card's TheSportsDB event ID.
 

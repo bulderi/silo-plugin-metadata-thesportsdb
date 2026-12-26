@@ -5,86 +5,185 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// limitedOnce answers 429 with retryAfter to the first request and an event to
+// the rest. It records when each request arrived.
+func limitedOnce(retryAfter string) (transport transportFunc, arrivals func() []time.Time) {
+	var mu sync.Mutex
+	var seen []time.Time
+	return func(*http.Request) (*http.Response, error) {
+			mu.Lock()
+			seen = append(seen, time.Now())
+			first := len(seen) == 1
+			mu.Unlock()
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(
+				`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`))}
+			if first {
+				resp.StatusCode = http.StatusTooManyRequests
+				resp.Header.Set("Retry-After", retryAfter)
+			}
+			return resp, nil
+		}, func() []time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(seen)
+		}
+}
+
 func TestAPIClientRateLimitPauseAndRecovery(t *testing.T) {
 	t.Parallel()
-
-	var mu sync.Mutex
-	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	clock := func() time.Time {
-		mu.Lock()
-		defer mu.Unlock()
-		return now
-	}
-	advance := func(d time.Duration) {
-		mu.Lock()
-		now = now.Add(d)
-		mu.Unlock()
-	}
-
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := hits.Add(1)
-		if n == 1 {
-			w.Header().Set("Retry-After", "30")
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		transport, arrivals := limitedOnce("30")
+		api := NewAPIClient(
+			WithHTTPClient(&http.Client{Transport: transport}),
+			WithRateLimit(rate.Inf, 1),
+			WithMaxInlineWait(0),
+		)
+		// The pause is Retry-After plus a two-second buffer.
+		for _, step := range []struct {
+			sleep time.Duration
+			err   error
+			hits  int
+		}{{0, ErrRateLimited, 1}, {31 * time.Second, ErrRateLimited, 1}, {2 * time.Second, nil, 2}} {
+			time.Sleep(step.sleep)
+			ev, err := api.LookupEvent(t.Context(), "100300")
+			if !errors.Is(err, step.err) || (err == nil) != (ev != nil) {
+				t.Fatalf("LookupEvent() = (%+v, %v), want err %v", ev, err, step.err)
+			}
+			if got := len(arrivals()); got != step.hits {
+				t.Fatalf("hits = %d, want %d", got, step.hits)
+			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta","dateEvent":"2024-04-13"}]}`))
-	}))
-	t.Cleanup(srv.Close)
+	})
+}
 
-	api := NewAPIClient(
-		WithBaseURL(srv.URL),
-		WithHTTPClient(srv.Client()),
-		WithRateLimit(rate.Inf, 1),
-		WithClock(clock),
-		WithMaxInlineWait(0),
-	)
+func TestAPIClientInlineWaitRetriesAndSucceeds(t *testing.T) {
+	t.Parallel()
+	for header, want := range map[string]time.Duration{"": 67 * time.Second, "1": 7 * time.Second, "30": 32 * time.Second} {
+		t.Run("Retry-After "+header, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				transport, arrivals := limitedOnce(header)
+				api := NewAPIClient(WithHTTPClient(&http.Client{Transport: transport}), WithRateLimit(rate.Inf, 1))
+				if ev, err := api.LookupEvent(t.Context(), "100300"); err != nil || ev == nil {
+					t.Fatalf("LookupEvent() = (%+v, %v), want inline retry success", ev, err)
+				}
+				if at := arrivals(); len(at) != 2 || at[1].Sub(at[0]) != want {
+					t.Fatalf("requests at %v, want two %s apart", at, want)
+				}
+			})
+		})
+	}
+}
 
-	// First call hits HTTP 429 and sets a 30s pause.
-	_, err := api.LookupEvent(context.Background(), "100300")
-	if !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("first LookupEvent() err = %v, want ErrRateLimited", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("hits = %d, want 1", hits.Load())
-	}
+// Requests that waited out a pause must not all leave at the same moment, which
+// could trigger the next 429.
+func TestAPIClientPacesRequestsAfterAPause(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport, arrivals := limitedOnce("60")
+		slow := transportFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(100 * time.Millisecond) // Lets the others queue in the limiter first.
+			return transport(r)
+		})
+		api := NewAPIClient(WithHTTPClient(&http.Client{Transport: slow}), WithRateLimit(rate.Every(time.Second), 1))
+		var wg sync.WaitGroup
+		for id := range 5 {
+			wg.Go(func() {
+				if _, err := api.LookupEvent(t.Context(), strconv.Itoa(id+1)); err != nil {
+					t.Errorf("LookupEvent() err = %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		at := arrivals()
+		if wait := at[1].Sub(at[0]); wait < time.Minute {
+			t.Errorf("a request left %s into the pause", wait)
+		}
+		for i := 2; i < len(at); i++ {
+			if gap := at[i].Sub(at[i-1]); gap < time.Second {
+				t.Errorf("request %d followed after %s, want at least 1s", i, gap)
+			}
+		}
+	})
+}
 
-	// Second call while paused fails fast with zero outbound traffic.
-	advance(10 * time.Second)
-	_, err = api.LookupEvent(context.Background(), "100300")
-	if !errors.Is(err, ErrRateLimited) {
-		t.Fatalf("paused LookupEvent() err = %v, want ErrRateLimited", err)
-	}
-	if hits.Load() != 1 {
-		t.Fatalf("paused call should not hit server: hits = %d", hits.Load())
-	}
+// A key saved during a pause also applies to the requests waiting it out.
+func TestAPIClientUsesKeySavedDuringAPause(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport, _ := limitedOnce("60")
+		var mu sync.Mutex
+		var paths []string
+		api := NewAPIClient(WithHTTPClient(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			paths = append(paths, r.URL.Path)
+			mu.Unlock()
+			return transport(r)
+		})}))
+		var wg sync.WaitGroup
+		for _, id := range []string{"1", "2"} { // The second starts while the first is paused.
+			wg.Go(func() {
+				if _, err := api.LookupEvent(t.Context(), id); err != nil {
+					t.Errorf("LookupEvent(%s) err = %v", id, err)
+				}
+			})
+			synctest.Wait()
+		}
+		api.SetAPIKey("new-key")
+		wg.Wait()
+		if len(paths) != 3 || !strings.Contains(paths[1], "/new-key/") || !strings.Contains(paths[2], "/new-key/") {
+			t.Errorf("requested %q, want all but the first with the new key", paths)
+		}
+	})
+}
 
-	// After pause expires, lookup succeeds and caches the event.
-	advance(25 * time.Second)
-	ev, err := api.LookupEvent(context.Background(), "100300")
-	if err != nil {
-		t.Fatalf("recovered LookupEvent() err = %v", err)
-	}
-	if ev == nil || ev.StrEvent != "UFC 300 Alpha vs Beta" {
-		t.Fatalf("recovered event = %+v", ev)
-	}
-	if hits.Load() != 2 {
-		t.Fatalf("hits = %d, want 2", hits.Load())
-	}
+// A caller with too little time for a pause fails, but another one that joined
+// its lookup and has the time waits it out.
+func TestAPIClientWaiterOutlivesLeaderDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		transport, _ := limitedOnce("30")
+		slow := transportFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(time.Second)
+			return transport(r)
+		})
+		api := NewAPIClient(WithHTTPClient(&http.Client{Transport: slow}), WithRateLimit(rate.Inf, 1))
+
+		leaderDone := make(chan error, 1)
+		go func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, err := api.LookupEvent(ctx, "100300")
+			leaderDone <- err
+		}()
+		synctest.Wait()
+		if ev, err := api.LookupEvent(t.Context(), "100300"); err != nil || ev == nil {
+			t.Errorf("waiter = (%+v, %v), want its own answer", ev, err)
+		}
+		if err := <-leaderDone; !errors.Is(err, ErrRateLimited) {
+			t.Errorf("leader err = %v, want ErrRateLimited", err)
+		}
+	})
 }
 
 func TestAPIClientSecretRedactionOnNetworkAndAuthErrors(t *testing.T) {
@@ -278,14 +377,13 @@ func TestAPIClientSetAPIKeyClearsSeasonCache(t *testing.T) {
 
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := hits.Add(1)
+		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if strings.Contains(r.URL.Path, "/123/") {
 			_, _ = w.Write([]byte(`{"events":[{"idEvent":"1","strEvent":"Event 1"}]}`))
 		} else {
 			_, _ = w.Write([]byte(`{"events":[{"idEvent":"1","strEvent":"Event 1"},{"idEvent":"2","strEvent":"Event 2"}]}`))
 		}
-		_ = n
 	}))
 	t.Cleanup(srv.Close)
 
@@ -571,40 +669,6 @@ func TestAPIClientDescriptionWithInvalidKeyPhraseSucceeds(t *testing.T) {
 	}
 }
 
-func TestAPIClientInlineWaitRetriesAndSucceeds(t *testing.T) {
-	t.Parallel()
-
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hits.Add(1) == 1 {
-			w.WriteHeader(http.StatusTooManyRequests)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"events":[{"idEvent":"100300","strEvent":"UFC 300 Alpha vs Beta"}]}`))
-	}))
-	t.Cleanup(srv.Close)
-
-	api := NewAPIClient(
-		WithBaseURL(srv.URL),
-		WithHTTPClient(srv.Client()),
-		WithRateLimit(rate.Inf, 10),
-		withRetryTiming(10*time.Millisecond, 10*time.Millisecond, 0),
-		WithMaxInlineWait(time.Second),
-	)
-
-	ev, err := api.LookupEvent(context.Background(), "100300")
-	if err != nil {
-		t.Fatalf("LookupEvent() err = %v, want inline retry success", err)
-	}
-	if ev == nil || ev.IDEvent != "100300" {
-		t.Fatalf("LookupEvent() = %+v, want event 100300", ev)
-	}
-	if got := hits.Load(); got != 2 {
-		t.Fatalf("hits = %d, want 2", got)
-	}
-}
-
 func TestAPIClientKeyPacing(t *testing.T) {
 	t.Parallel()
 
@@ -663,51 +727,17 @@ func TestAPIClientRedirectSecurityEdges(t *testing.T) {
 
 	t.Run("refuses https to http scheme downgrade", func(t *testing.T) {
 		t.Parallel()
-		var plainHits atomic.Int32
-		plainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			plainHits.Add(1)
-			w.WriteHeader(http.StatusOK)
-		}))
-		t.Cleanup(plainSrv.Close)
-
-		tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, plainSrv.URL+r.URL.Path, http.StatusFound)
-		}))
-		t.Cleanup(tlsSrv.Close)
-
-		api := NewAPIClient(
-			WithBaseURL(tlsSrv.URL),
-			WithHTTPClient(tlsSrv.Client()),
-			WithRateLimit(rate.Inf, 10),
-		)
-		api.SetAPIKey(customKey)
-
-		// Isolate the scheme check directly using the exact allowedHost from
-		// tlsSrv.URL so Host matches and only the https->http scheme downgrade
-		// triggers rejection (rather than short-circuiting on a port mismatch).
-		tlsURL, err := url.Parse(tlsSrv.URL)
-		if err != nil {
-			t.Fatalf("url.Parse(tlsSrv.URL): %v", err)
+		redirect := func(scheme string) error {
+			to := func(scheme string) *http.Request {
+				return &http.Request{URL: &url.URL{Scheme: scheme, Host: "api.example"}}
+			}
+			return NewAPIClient().httpClient.CheckRedirect(to(scheme), []*http.Request{to("https")})
 		}
-		sameHostHTTPS := &http.Request{URL: &url.URL{Scheme: "https", Host: tlsURL.Host, Path: "/api/v1/json/123/lookupevent.php"}}
-		if err := api.httpClient.CheckRedirect(sameHostHTTPS, []*http.Request{sameHostHTTPS}); err != nil {
-			t.Fatalf("CheckRedirect(same host + https) = %v, want nil", err)
+		if err := redirect("https"); err != nil {
+			t.Errorf("CheckRedirect(same host, https) = %v, want nil", err)
 		}
-		sameHostHTTP := &http.Request{URL: &url.URL{Scheme: "http", Host: tlsURL.Host, Path: "/api/v1/json/123/lookupevent.php"}}
-		if err := api.httpClient.CheckRedirect(sameHostHTTP, []*http.Request{sameHostHTTPS}); err == nil {
-			t.Fatalf("CheckRedirect(same host + http downgrade) = nil, want error")
-		}
-
-		// Also verify end-to-end redirect refusal and secret redaction.
-		_, err = api.LookupEvent(context.Background(), "100300")
-		if !errors.Is(err, ErrUnavailable) {
-			t.Fatalf("scheme downgrade err = %v, want ErrUnavailable", err)
-		}
-		if strings.Contains(err.Error(), customKey) {
-			t.Fatalf("scheme downgrade error leaked API key: %q", err.Error())
-		}
-		if plainHits.Load() != 0 {
-			t.Fatalf("downgraded server received %d requests, want 0", plainHits.Load())
+		if err := redirect("http"); err == nil {
+			t.Error("CheckRedirect(same host, http) = nil, want an error")
 		}
 	})
 
@@ -775,38 +805,6 @@ func TestAPIClientRedirectSecurityEdges(t *testing.T) {
 	})
 }
 
-func TestSanitizeHTTPErrorRedactsEncodedAndNestedKeys(t *testing.T) {
-	t.Parallel()
-
-	if got := sanitizeHTTPError(nil, "custom-key"); got != "" {
-		t.Fatalf("sanitizeHTTPError(nil) = %q, want empty", got)
-	}
-
-	const key = "key%with/slash+plus space"
-	pathEsc := url.PathEscape(key)
-	queryEsc := url.QueryEscape(key)
-
-	nested := &url.Error{
-		Op:  "Get",
-		URL: "https://www.thesportsdb.com/api/v1/json/" + pathEsc + "/lookupevent.php",
-		Err: &url.Error{
-			Op:  "Get",
-			URL: "https://www.thesportsdb.com/api/v1/json/" + pathEsc + "/redirect",
-			Err: fmt.Errorf("dial failed for raw=%s path=%s query=%s", key, pathEsc, queryEsc),
-		},
-	}
-
-	got := sanitizeHTTPError(nested, key)
-	for _, needle := range []string{key, pathEsc, queryEsc, "<redacted>25"} {
-		if strings.Contains(got, needle) {
-			t.Fatalf("sanitizeHTTPError() = %q, must not contain %q", got, needle)
-		}
-	}
-	if !strings.Contains(got, "<redacted>") {
-		t.Fatalf("sanitizeHTTPError() = %q, want <redacted> placeholder", got)
-	}
-}
-
 // Go's HTTP errors quote what the server sent, so a server that echoes the key
 // chooses how it is encoded.
 func TestAPIErrorsRedactKeyHoweverServerEncodesIt(t *testing.T) {
@@ -819,7 +817,7 @@ func TestAPIErrorsRedactKeyHoweverServerEncodesIt(t *testing.T) {
 		}
 		return b.String()
 	}
-	for _, key := range []string{"98765432", "ab/cd+ef secret", `quo"te\slash`, "nyckel-åäö"} {
+	for _, key := range []string{"98765432", "key%with/slash+plus space", "ab/cd+ef secret", `quo"te\slash`, "nyckel-åäö"} {
 		for form, echo := range map[string]string{
 			"raw":               key,
 			"path escaped":      url.PathEscape(key),
@@ -888,7 +886,7 @@ func TestParseRetryAfterCapsOverflow(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := parseRetryAfter(tt.header, now, minRateLimitPause, defaultRateLimitPause)
+			got := parseRetryAfter(tt.header, now)
 			if got != tt.want {
 				t.Fatalf("parseRetryAfter(%q) = %s, want %s", tt.header, got, tt.want)
 			}

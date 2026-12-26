@@ -91,3 +91,26 @@ func TestDistinctKeepsFirstOccurrenceForShortAndLongLists(t *testing.T) {
 		}
 	}
 }
+
+// PostgreSQL stores neither NUL nor year 0, and one refused value fails Silo's
+// write of the whole title.
+func TestValuesSiloCannotStoreAreDropped(t *testing.T) {
+	t.Parallel()
+
+	events, err := decodeList[Event]([]byte(`{"events":[{"idEvent":"1","strEvent":"UFC\u0000 1","dateEvent":"0000-01-01"}]}`), "events")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("decodeList() = %d items, err %v", len(events), err)
+	}
+	meta := eventToMetadataResult(events[0], DefaultConfig())
+	if strings.ContainsRune(meta.Title, 0) || meta.ReleaseDate != "" {
+		t.Errorf("title %q, release date %q", meta.Title, meta.ReleaseDate)
+	}
+}
+
+func TestErrorTextIsBounded(t *testing.T) {
+	t.Parallel()
+
+	if got := len(sanitizeHTTPError(errors.New(strings.Repeat("å", 5000)), FreeAPIKey)); got > 600 {
+		t.Errorf("sanitizeHTTPError() returned %d bytes, want at most 600", got)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -11,7 +12,7 @@ func TestTTLCacheKeepsRecentlyUsedAndStaysBounded(t *testing.T) {
 	t.Parallel()
 
 	const size = 10
-	cache := newTTLCache[int](size, time.Hour, time.Now)
+	cache := newTTLCache[int](size, time.Hour)
 	cache.Set("hot", -1)
 	for i := range 20 * size {
 		cache.Set(strconv.Itoa(i), i)
@@ -36,28 +37,28 @@ func TestTTLCacheKeepsRecentlyUsedAndStaysBounded(t *testing.T) {
 
 func TestTTLCacheExpires(t *testing.T) {
 	t.Parallel()
-
-	now := time.Unix(1_700_000_000, 0)
-	cache := newTTLCache[int](1, time.Minute, func() time.Time { return now })
-	cache.Set("a", 1)
-	cache.Set("b", 2) // Moves "a" to the previous generation.
-	now = now.Add(time.Minute)
-	if v, ok := cache.Get("a"); !ok || v != 1 {
-		t.Errorf("Get(a) at its TTL = (%d, %v), want (1, true)", v, ok)
-	}
-	// Reading an entry keeps it from eviction but does not extend its life.
-	now = now.Add(time.Nanosecond)
-	for _, key := range []string{"a", "b"} {
-		if v, ok := cache.Get(key); ok {
-			t.Errorf("Get(%s) past its TTL = %d, want a miss", key, v)
+	synctest.Test(t, func(t *testing.T) {
+		cache := newTTLCache[int](1, time.Minute)
+		cache.Set("a", 1)
+		cache.Set("b", 2) // Moves "a" to the previous generation.
+		time.Sleep(time.Minute)
+		if v, ok := cache.Get("a"); !ok || v != 1 {
+			t.Errorf("Get(a) at its TTL = (%d, %v), want (1, true)", v, ok)
 		}
-	}
+		// Reading an entry keeps it from eviction but does not extend its life.
+		time.Sleep(time.Nanosecond)
+		for _, key := range []string{"a", "b"} {
+			if v, ok := cache.Get(key); ok {
+				t.Errorf("Get(%s) past its TTL = %d, want a miss", key, v)
+			}
+		}
+	})
 }
 
 func TestTTLCacheLoadCachesOnlySuccess(t *testing.T) {
 	t.Parallel()
 
-	cache := newTTLCache[int](4, time.Minute, time.Now)
+	cache := newTTLCache[int](4, time.Minute)
 	boom := errors.New("boom")
 	if _, err := cache.Load(t.Context(), "k", func() (int, error) { return 0, boom }); !errors.Is(err, boom) {
 		t.Errorf("Load() err = %v, want boom", err)
@@ -74,7 +75,7 @@ func TestTTLCacheLoadCachesOnlySuccess(t *testing.T) {
 func TestTTLCacheClearDisownsLookupInFlight(t *testing.T) {
 	t.Parallel()
 
-	cache := newTTLCache[string](4, time.Minute, time.Now)
+	cache := newTTLCache[string](4, time.Minute)
 	got, err := cache.Load(t.Context(), "k", func() (string, error) {
 		cache.Clear()
 		return "old", nil

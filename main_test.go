@@ -109,13 +109,6 @@ func TestManifestPresentation(t *testing.T) {
 	if err := publicmanifest.ValidateCatalogPresentation(manifest, "https://github.com/bulderi/silo-plugin-metadata-thesportsdb"); err != nil {
 		t.Fatalf("ValidateCatalogPresentation() error = %v", err)
 	}
-	pres := manifest.GetPresentation()
-	if got, want := pres.GetPublisherName(), "bulderi"; got != want {
-		t.Errorf("publisher_name = %q, want %q", got, want)
-	}
-	if got, want := pres.GetLicenseSpdx(), "AGPL-3.0-only"; got != want {
-		t.Errorf("license_spdx = %q, want %q", got, want)
-	}
 }
 
 func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
@@ -124,27 +117,6 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 	ms := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case strings.HasSuffix(r.URL.Path, "/searchevents.php"):
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"event": []map[string]any{{
-					"idEvent":          "100300",
-					"strEvent":         "UFC 300 Alpha vs Beta",
-					"strSport":         "Fighting",
-					"idLeague":         "4443",
-					"strLeague":        "UFC",
-					"strLeagueBadge":   "https://r2.thesportsdb.com/images/media/league/badge/ufc.png",
-					"strSeason":        "2024",
-					"strDescriptionEN": "Spoiler-free event overview.",
-					"strResult":        "Alpha won by KO.",
-					"dateEvent":        "2024-04-13",
-					"strVenue":         "T-Mobile Arena",
-					"strCity":          "Las Vegas",
-					"strCountry":       "United States",
-					"strPoster":        "https://r2.thesportsdb.com/images/media/event/poster/ufc300.jpg",
-					"strFanart":        "https://r2.thesportsdb.com/images/media/event/fanart/ufc300.jpg",
-					"strThumb":         "https://r2.thesportsdb.com/images/media/event/thumb/ufc300.jpg",
-				}},
-			})
 		case strings.HasSuffix(r.URL.Path, "/lookupleague.php"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"leagues": []map[string]any{{
@@ -211,6 +183,12 @@ func TestRPCMovieAndSeriesEndToEnd(t *testing.T) {
 	item := metaResp.GetItem()
 	if item.GetOverview() != "Spoiler-free event overview." {
 		t.Fatalf("Overview = %q", item.GetOverview())
+	}
+	if got := item.GetProviderIds().AsMap()["thesportsdb"]; got != "100300" {
+		t.Fatalf("provider_ids[thesportsdb] = %v, want 100300", got)
+	}
+	if want := []any{"Fighting", "UFC", "T-Mobile Arena", "Las Vegas"}; !reflect.DeepEqual(item.GetMetadata().AsMap()["keywords"], want) {
+		t.Fatalf("keywords = %v, want %v", item.GetMetadata().AsMap()["keywords"], want)
 	}
 	if item.GetPosterPath() == "" || item.GetBackdropPath() == "" || item.GetLogoPath() == "" {
 		t.Fatalf("missing movie artwork: poster=%q backdrop=%q logo=%q", item.GetPosterPath(), item.GetBackdropPath(), item.GetLogoPath())

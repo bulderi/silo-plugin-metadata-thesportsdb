@@ -44,6 +44,7 @@ type scoredEvent struct {
 }
 
 var matchStopWords = map[string]bool{
+	"a":     true,
 	"the":   true,
 	"of":    true,
 	"and":   true,
@@ -157,9 +158,10 @@ func scoreEventMatch(q *eventTitle, queryYear int, ev *matchEvent) (float64, boo
 			return 0, false
 		}
 		leftOK, rightOK := matchupSidesOverlap(&q.matchup, &e.matchup)
-		if !leftOK || !rightOK {
+		if !leftOK || !rightOK || numbersDiffer(q.matchup.names(), e.matchup.names()) {
 			// Both fighters must match — prevents "Jake Paul vs Mike Tyson" from
-			// matching "Jake Paul vs Cedric Doumbe".
+			// matching "Jake Paul vs Cedric Doumbe" — on the same card, so "Glory 7
+			// A vs B" is not "Glory 77 A vs B".
 			return 0, false
 		}
 		score := 0.84 + yearBonus
@@ -193,12 +195,46 @@ func scoreEventMatch(q *eventTitle, queryYear int, ev *matchEvent) (float64, boo
 		return 0, false
 	}
 
-	// General sporting event (e.g. "Formula 1 Monaco Grand Prix").
-	sim := max(tokenSimilarity(q.tokens, e.tokens), tokenSimilarity(q.tokens, ev.alternate.tokens))
+	// General sporting event (e.g. "Formula 1 Monaco Grand Prix"). A number tells
+	// "Night 1" from "Night 2", so other words cannot outweigh a different one.
+	if numbersDiffer(q.text, e.text) {
+		return 0, false
+	}
+	sim := tokenSimilarity(q.tokens, e.tokens)
+	if !numbersDiffer(q.text, ev.alternate.text) {
+		sim = max(sim, tokenSimilarity(q.tokens, ev.alternate.tokens))
+	}
 	if sim < 0.50 {
 		return 0, false
 	}
-	return clampScore(sim + yearBonus), true
+	// Sharing every word is weaker evidence than the exact title above.
+	return clampScore(min(sim, 0.92) + yearBonus), true
+}
+
+// numbersDiffer reports whether each title has a number that the other lacks. A
+// number on one side only is no conflict: TheSportsDB leaves some out.
+func numbersDiffer(a, b string) bool {
+	left, right := titleNumbers(a), titleNumbers(b)
+	left = slices.DeleteFunc(left, func(number string) bool {
+		i := slices.Index(right, number)
+		if i >= 0 {
+			right = slices.Delete(right, i, i+1)
+		}
+		return i >= 0
+	})
+	return len(left) > 0 && len(right) > 0
+}
+
+// titleNumbers returns the numbers in text, repeats included, without leading
+// zeros. It leaves out years, which are compared by date instead.
+func titleNumbers(text string) []string {
+	var numbers []string
+	for _, word := range strings.Fields(text) {
+		if isDigit(word[0]) && !isYear(word) {
+			numbers = append(numbers, strings.TrimLeft(word, "0"))
+		}
+	}
+	return numbers
 }
 
 func scoreFractionalSubtitleMatch(q, e *eventTitle, year int) (float64, bool) {
@@ -268,11 +304,13 @@ func fighterMatches(a, b []string) bool {
 	return matched > 0 && matched == min(len(a), len(b))
 }
 
+// significantTokens returns the words of s that tell titles apart, or all of
+// them when none does. Single characters count: "Night 2", "Formula E".
 func significantTokens(s string) []string {
 	fields := strings.Fields(s)
 	out := make([]string, 0, len(fields))
 	for _, f := range fields {
-		if len(f) > 1 && !matchStopWords[f] {
+		if !matchStopWords[f] {
 			out = append(out, f)
 		}
 	}
@@ -280,6 +318,17 @@ func significantTokens(s string) []string {
 		return fields
 	}
 	return out
+}
+
+// nameTokens is significantTokens for a fighter's name, without initials and
+// stray digits, since matching goes by the last word.
+func nameTokens(name string) []string {
+	tokens := significantTokens(name)
+	full := slices.DeleteFunc(slices.Clone(tokens), func(tok string) bool { return len(tok) == 1 })
+	if len(full) == 0 {
+		return tokens
+	}
+	return full
 }
 
 // distinct removes repeated tokens in place. A linear scan beats a set for real

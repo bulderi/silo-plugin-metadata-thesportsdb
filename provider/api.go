@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ const (
 	// bytes to send and several hundred to hold. The longest real lists have a
 	// few thousand items.
 	maxListItems = 20_000
+	maxErrorText = 500 // bytes of transport error text passed on
 
 	// Free key ("123") conservative pacing: ~14 req/min, burst 1, staying below
 	// TheSportsDB's Cloudflare free-tier WAF window.
@@ -61,10 +63,6 @@ type APIClient struct {
 	baseURL       string
 	userAgent     string
 	httpClient    *http.Client
-	now           func() time.Time
-	minPause      time.Duration
-	defaultPause  time.Duration
-	retryBuffer   time.Duration
 	maxInlineWait time.Duration
 
 	mu            sync.Mutex
@@ -86,11 +84,7 @@ type APIOption func(*APIClient)
 
 // WithBaseURL overrides the TheSportsDB API v1 base URL.
 func WithBaseURL(baseURL string) APIOption {
-	return func(c *APIClient) {
-		if trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/"); trimmed != "" {
-			c.baseURL = trimmed
-		}
-	}
+	return func(c *APIClient) { c.baseURL = baseURL }
 }
 
 // WithUserAgent sets the User-Agent header sent on outbound requests.
@@ -101,10 +95,8 @@ func WithUserAgent(userAgent string) APIOption {
 // WithHTTPClient overrides the underlying HTTP client.
 func WithHTTPClient(hc *http.Client) APIOption {
 	return func(c *APIClient) {
-		if hc != nil {
-			cp := *hc
-			c.httpClient = &cp
-		}
+		cp := *hc
+		c.httpClient = &cp
 	}
 }
 
@@ -116,40 +108,11 @@ func WithRateLimit(limit rate.Limit, burst int) APIOption {
 	}
 }
 
-// WithClock overrides the clock used for caches and rate-limit pauses.
-func WithClock(now func() time.Time) APIOption {
-	return func(c *APIClient) {
-		if now != nil {
-			c.now = now
-		}
-	}
-}
-
 // WithMaxInlineWait controls the longest rate-limit pause the client will wait
 // out inline (respecting ctx) before retrying once; 0 returns ErrRateLimited
 // immediately.
 func WithMaxInlineWait(d time.Duration) APIOption {
-	return func(c *APIClient) {
-		if d < 0 {
-			d = 0
-		}
-		c.maxInlineWait = d
-	}
-}
-
-// withRetryTiming lets tests exercise short inline retries deterministically.
-func withRetryTiming(minPause, defaultPause, buffer time.Duration) APIOption {
-	return func(c *APIClient) {
-		if minPause > 0 {
-			c.minPause = minPause
-		}
-		if defaultPause > 0 {
-			c.defaultPause = defaultPause
-		}
-		if buffer >= 0 {
-			c.retryBuffer = buffer
-		}
-	}
+	return func(c *APIClient) { c.maxInlineWait = d }
 }
 
 // NewAPIClient creates a TheSportsDB API v1 client configured for the free key by default.
@@ -158,10 +121,6 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 		baseURL:       DefaultBaseURL,
 		userAgent:     "silo-plugin-metadata-thesportsdb",
 		httpClient:    &http.Client{Timeout: defaultHTTPTimeout},
-		now:           time.Now,
-		minPause:      minRateLimitPause,
-		defaultPause:  defaultRateLimitPause,
-		retryBuffer:   retryAfterBuffer,
 		maxInlineWait: defaultMaxInlineWait,
 		apiKey:        FreeAPIKey,
 		limiter:       rate.NewLimiter(rate.Every(freeKeyInterval), freeKeyBurst),
@@ -169,43 +128,27 @@ func NewAPIClient(opts ...APIOption) *APIClient {
 	for _, opt := range opts {
 		opt(c)
 	}
-	c.installRedirectGuard()
-	c.eventsByID = newTTLCache[*Event](eventCacheMaxSize, eventCacheTTL, c.now)
-	c.searchByKey = newTTLCache[[]*matchEvent](searchCacheMaxSize, searchCacheTTL, c.now)
-	c.seasonEvents = newTTLCache[[]*matchEvent](seasonCacheMaxSize, seasonCacheTTL, c.now)
-	c.leaguesByID = newTTLCache[*League](leagueCacheMaxSize, leagueCacheTTL, c.now)
-	c.leagueSeasons = newTTLCache[[]SeasonEntry](seasonsCacheMaxSize, leagueCacheTTL, c.now)
-	c.allLeagues = newTTLCache[[]matchLeague](1, allLeaguesCacheTTL, c.now)
+	c.httpClient.CheckRedirect = refuseForeignRedirect
+	c.eventsByID = newTTLCache[*Event](eventCacheMaxSize, eventCacheTTL)
+	c.searchByKey = newTTLCache[[]*matchEvent](searchCacheMaxSize, searchCacheTTL)
+	c.seasonEvents = newTTLCache[[]*matchEvent](seasonCacheMaxSize, seasonCacheTTL)
+	c.leaguesByID = newTTLCache[*League](leagueCacheMaxSize, leagueCacheTTL)
+	c.leagueSeasons = newTTLCache[[]SeasonEntry](seasonsCacheMaxSize, leagueCacheTTL)
+	c.allLeagues = newTTLCache[[]matchLeague](1, allLeaguesCacheTTL)
 	return c
 }
 
-// installRedirectGuard prevents Go's http.Client from following 3xx redirects
-// off the configured API host, ensuring the API key path can never be sent to
-// an untrusted third-party host.
-func (c *APIClient) installRedirectGuard() {
-	if c.httpClient.CheckRedirect != nil {
-		return
+// refuseForeignRedirect keeps a redirect on the scheme and host of the first
+// request, so the API key in the path never reaches another server.
+func refuseForeignRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
 	}
-	base, err := url.Parse(c.baseURL)
-	if err != nil || base.Host == "" || base.Scheme == "" {
-		c.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return errors.New("refusing redirect without valid base url")
-		}
-		return
+	first := via[0].URL
+	if req.URL.User != nil || !strings.EqualFold(req.URL.Host, first.Host) || !strings.EqualFold(req.URL.Scheme, first.Scheme) {
+		return errors.New("refusing cross-host redirect")
 	}
-	allowedHost := strings.ToLower(base.Host)
-	allowedScheme := strings.ToLower(base.Scheme)
-	c.httpClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("stopped after 5 redirects")
-		}
-		if req.URL == nil || req.URL.User != nil ||
-			strings.ToLower(req.URL.Host) != allowedHost ||
-			strings.ToLower(req.URL.Scheme) != allowedScheme {
-			return errors.New("refusing cross-host redirect")
-		}
-		return nil
-	}
+	return nil
 }
 
 // SetAPIKey updates the active API key, adjusting the rate limiter and clearing
@@ -350,7 +293,7 @@ func (c *APIClient) doGet(ctx context.Context, endpoint string, params url.Value
 	if err == nil || retryPause <= 0 || retryPause > waitBudget {
 		return body, err
 	}
-	if waitErr := c.waitInline(ctx, retryPause); waitErr != nil {
+	if waitErr := waitInline(ctx, retryPause); waitErr != nil {
 		return nil, waitErr
 	}
 	waitBudget -= retryPause
@@ -358,44 +301,44 @@ func (c *APIClient) doGet(ctx context.Context, endpoint string, params url.Value
 	return body, err
 }
 
-func (c *APIClient) waitIfPaused(ctx context.Context, waitBudget *time.Duration) error {
+// state returns the current key, its limiter, and how long requests are still
+// paused, which is <= 0 when they are not.
+func (c *APIClient) state() (apiKey string, limiter *rate.Limiter, paused time.Duration) {
 	c.mu.Lock()
-	pauseUntil := c.pauseUntil
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	return c.apiKey, c.limiter, time.Until(c.pauseUntil)
+}
 
-	if now := c.now(); !pauseUntil.IsZero() && now.Before(pauseUntil) {
-		remaining := pauseUntil.Sub(now)
-		if *waitBudget > 0 && remaining <= *waitBudget {
-			if err := c.waitInline(ctx, remaining); err != nil {
-				return err
+// waitTurn waits for a limiter token and returns the API key to use. A request
+// that a pause or a new key overtook meanwhile takes a new token, so waiting ones
+// do not all leave at once when the pause ends.
+func (c *APIClient) waitTurn(ctx context.Context, waitBudget *time.Duration) (string, error) {
+	for {
+		if _, _, paused := c.state(); paused > 0 {
+			if paused > *waitBudget {
+				return "", fmt.Errorf("%w: paused for %s", ErrRateLimited, paused.Round(time.Second))
 			}
-			*waitBudget -= remaining
-			return nil
+			if err := waitInline(ctx, paused); err != nil {
+				return "", err
+			}
+			*waitBudget -= paused
 		}
-		return fmt.Errorf("%w: paused for %s", ErrRateLimited, remaining.Round(time.Second))
+		apiKey, limiter, _ := c.state()
+		if err := limiter.Wait(ctx); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", fmt.Errorf("%w: %w: %w", ErrRateLimited, errDeadlineTooShort, err)
+		}
+		if current, _, paused := c.state(); current == apiKey && paused <= 0 {
+			return apiKey, nil
+		}
 	}
-	return nil
 }
 
 func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.Values, waitBudget *time.Duration) ([]byte, time.Duration, error) {
-	if err := c.waitIfPaused(ctx, waitBudget); err != nil {
-		return nil, 0, err
-	}
-
-	c.mu.Lock()
-	apiKey := c.apiKey
-	limiter := c.limiter
-	c.mu.Unlock()
-
-	if err := limiter.Wait(ctx); err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, ctx.Err()
-		}
-		return nil, 0, fmt.Errorf("%w: %w", ErrRateLimited, err)
-	}
-
-	// Re-check pause after waiting on the limiter in case another request hit 429.
-	if err := c.waitIfPaused(ctx, waitBudget); err != nil {
+	apiKey, err := c.waitTurn(ctx, waitBudget)
+	if err != nil {
 		return nil, 0, err
 	}
 
@@ -422,8 +365,8 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusTooManyRequests {
-		pause := parseRetryAfter(resp.Header.Get("Retry-After"), c.now(), c.minPause, c.defaultPause)
-		pause = c.setPause(pause + c.retryBuffer)
+		pause := parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()) + retryAfterBuffer
+		c.setPause(pause)
 		return nil, pause, fmt.Errorf("%w: HTTP 429 on %s (retry after %s)", ErrRateLimited, endpoint, pause.Round(time.Second))
 	}
 
@@ -435,21 +378,14 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 		// TheSportsDB returns 404 when a custom API key path is invalid; inspect
 		// the body gently and otherwise treat 404 as empty.
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if looksLikeInvalidKey(snippet) {
-			return nil, 0, fmt.Errorf("%w: HTTP 404 on %s", ErrKeyRejected, endpoint)
-		}
-		if apiKey != FreeAPIKey && len(snippet) > 0 && !json.Valid(snippet) {
+		if looksLikeInvalidKey(snippet) || (apiKey != FreeAPIKey && len(snippet) > 0 && !json.Valid(snippet)) {
 			return nil, 0, fmt.Errorf("%w: HTTP 404 on %s", ErrKeyRejected, endpoint)
 		}
 		return []byte(`{}`), 0, nil
 	}
 
-	if resp.StatusCode >= 500 {
-		return nil, 0, fmt.Errorf("%w: HTTP %d on %s", ErrUnavailable, resp.StatusCode, endpoint)
-	}
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, fmt.Errorf("%w: unexpected HTTP %d on %s", ErrUnavailable, resp.StatusCode, endpoint)
+		return nil, 0, fmt.Errorf("%w: HTTP %d on %s", ErrUnavailable, resp.StatusCode, endpoint)
 	}
 
 	limited := io.LimitReader(resp.Body, maxResponseBytes+1)
@@ -466,12 +402,9 @@ func (c *APIClient) doGetOnce(ctx context.Context, endpoint string, params url.V
 	return body, 0, nil
 }
 
-func (c *APIClient) waitInline(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	if deadline, ok := ctx.Deadline(); ok && c.now().Add(d).After(deadline) {
-		return fmt.Errorf("%w: paused for %s (exceeds request deadline)", ErrRateLimited, d.Round(time.Second))
+func waitInline(ctx context.Context, d time.Duration) error {
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < d {
+		return fmt.Errorf("%w: paused for %s: %w", ErrRateLimited, d.Round(time.Second), errDeadlineTooShort)
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
@@ -483,53 +416,29 @@ func (c *APIClient) waitInline(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (c *APIClient) setPause(d time.Duration) time.Duration {
-	if d < c.minPause {
-		d = c.minPause
-	}
-	if d > maxRateLimitPause {
-		d = maxRateLimitPause
-	}
-	until := c.now().Add(d)
+func (c *APIClient) setPause(d time.Duration) {
+	until := time.Now().Add(d)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if until.After(c.pauseUntil) {
 		c.pauseUntil = until
 	}
-	c.mu.Unlock()
-	return d
 }
 
-func parseRetryAfter(header string, now time.Time, floor, fallback time.Duration) time.Duration {
-	raw := strings.TrimSpace(header)
-	if raw == "" {
-		return fallback
+func parseRetryAfter(header string, now time.Time) time.Duration {
+	pause := defaultRateLimitPause
+	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil {
+		pause = time.Duration(min(secs, int(maxRateLimitPause/time.Second))) * time.Second
+	} else if when, err := http.ParseTime(header); err == nil {
+		pause = when.Sub(now)
 	}
-	if secs, err := strconv.Atoi(raw); err == nil {
-		if secs <= 0 {
-			return floor
-		}
-		if int64(secs) >= int64(maxRateLimitPause/time.Second) {
-			return maxRateLimitPause
-		}
-		return time.Duration(secs) * time.Second
-	}
-	if when, err := http.ParseTime(raw); err == nil {
-		d := when.Sub(now)
-		if d <= 0 {
-			return floor
-		}
-		if d > maxRateLimitPause {
-			return maxRateLimitPause
-		}
-		return d
-	}
-	return fallback
+	return min(max(pause, minRateLimitPause), maxRateLimitPause)
 }
 
+// sanitizeHTTPError returns the innermost message of err, without the URL that
+// holds the API key and at most maxErrorText bytes long: a server's redirect
+// target is quoted in full.
 func sanitizeHTTPError(err error, apiKey string) string {
-	if err == nil {
-		return ""
-	}
 	for {
 		var ue *url.Error
 		if !errors.As(err, &ue) || ue.Err == nil {
@@ -537,13 +446,17 @@ func sanitizeHTTPError(err error, apiKey string) string {
 		}
 		err = ue.Err
 	}
-	if apiKey == "" || apiKey == FreeAPIKey {
-		return err.Error()
+	text := err.Error()
+	if apiKey != FreeAPIKey {
+		if len(apiKey) > 1024 || !utf8.ValidString(apiKey) { // No real key.
+			return "details withheld"
+		}
+		text = keyPattern(apiKey).ReplaceAllLiteralString(text, "<redacted>")
 	}
-	if len(apiKey) > 1024 || !utf8.ValidString(apiKey) { // No real key.
-		return "details withheld"
+	if len(text) > maxErrorText {
+		return strings.ToValidUTF8(text[:maxErrorText], "") + "…"
 	}
-	return keyPattern(apiKey).ReplaceAllLiteralString(err.Error(), "<redacted>")
+	return text
 }
 
 // keyPattern matches apiKey with any of its characters percent-encoded or
@@ -572,6 +485,8 @@ func looksLikeInvalidKey(body []byte) bool {
 }
 
 func decodeList[T any](body []byte, key string) ([]T, error) {
+	// PostgreSQL refuses NUL, and with it Silo's write of the whole title.
+	body = bytes.ReplaceAll(body, []byte(`\u0000`), []byte(`\ufffd`))
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
 		return nil, fmt.Errorf("%w: invalid json: %w", ErrUnusableAnswer, err)
@@ -581,44 +496,25 @@ func decodeList[T any](body []byte, key string) ([]T, error) {
 	}
 	raw := envelope[key]
 	// TheSportsDB occasionally returns a string like "no data found" instead of null.
-	if len(raw) == 0 || raw[0] == '"' {
+	if len(raw) == 0 || raw[0] == '"' || string(raw) == "null" {
 		return nil, nil
 	}
-	if tooManyItems(raw) {
-		return nil, fmt.Errorf("%w: %s has more than %d items", ErrUnusableAnswer, key, maxListItems)
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := dec.Token(); err != nil || start != json.Delim('[') {
+		return nil, fmt.Errorf("%w: %s is not a list", ErrUnusableAnswer, key)
 	}
 	var items []T
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("%w: decode %s: %w", ErrUnusableAnswer, key, err)
+	for dec.More() {
+		if len(items) == maxListItems {
+			return nil, fmt.Errorf("%w: %s has more than %d items", ErrUnusableAnswer, key, maxListItems)
+		}
+		var item T
+		if err := dec.Decode(&item); err != nil {
+			return nil, fmt.Errorf("%w: decode %s: %w", ErrUnusableAnswer, key, err)
+		}
+		items = append(items, item)
 	}
 	return items, nil
-}
-
-// tooManyItems reports whether list, a valid JSON array, exceeds maxListItems.
-func tooManyItems(list []byte) bool {
-	if len(list) < 3*maxListItems { // The shortest object and its comma take 3 bytes.
-		return false
-	}
-	depth, commas := 0, 0
-	for i := 0; i < len(list); i++ {
-		switch list[i] {
-		case '"':
-			for i++; list[i] != '"'; i++ {
-				if list[i] == '\\' {
-					i++
-				}
-			}
-		case '[', '{':
-			depth++
-		case ']', '}':
-			depth--
-		case ',':
-			if depth == 1 {
-				commas++
-			}
-		}
-	}
-	return commas >= maxListItems
 }
 
 func isDigitsOnly(s string) bool {

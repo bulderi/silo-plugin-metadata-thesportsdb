@@ -18,7 +18,6 @@ import (
 type ttlCache[V any] struct {
 	maxSize int
 	ttl     time.Duration
-	now     func() time.Time
 
 	mu       sync.Mutex
 	current  map[string]cacheEntry[V]
@@ -37,11 +36,10 @@ type flightCall[V any] struct {
 	err  error
 }
 
-func newTTLCache[V any](maxSize int, ttl time.Duration, now func() time.Time) *ttlCache[V] {
+func newTTLCache[V any](maxSize int, ttl time.Duration) *ttlCache[V] {
 	return &ttlCache[V]{
 		maxSize: maxSize,
 		ttl:     ttl,
-		now:     now,
 		current: make(map[string]cacheEntry[V]),
 		calls:   make(map[string]*flightCall[V]),
 	}
@@ -56,7 +54,7 @@ func (c *ttlCache[V]) Get(key string) (V, bool) {
 func (c *ttlCache[V]) Set(key string, value V) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.putLocked(key, cacheEntry[V]{value: value, expiresAt: c.now().Add(c.ttl)})
+	c.putLocked(key, cacheEntry[V]{value: value, expiresAt: time.Now().Add(c.ttl)})
 }
 
 // Clear drops every entry and disowns lookups in flight: their callers still get
@@ -72,7 +70,7 @@ func (c *ttlCache[V]) Clear() {
 // Load returns the cached value for key, or runs fetch once across concurrent
 // callers and caches its result unless it failed. fetch runs under the context
 // of the caller that started it, so a caller that joined and saw that other
-// context end starts over instead of failing with someone else's cancellation.
+// context end, or have too little time left, starts over on its own time.
 func (c *ttlCache[V]) Load(ctx context.Context, key string, fetch func() (V, error)) (V, error) {
 	for {
 		c.mu.Lock()
@@ -111,7 +109,7 @@ func (c *ttlCache[V]) finish(key string, call *flightCall[V]) {
 	if c.calls[key] == call {
 		delete(c.calls, key)
 		if call.err == nil {
-			c.putLocked(key, cacheEntry[V]{value: call.val, expiresAt: c.now().Add(c.ttl)})
+			c.putLocked(key, cacheEntry[V]{value: call.val, expiresAt: time.Now().Add(c.ttl)})
 		}
 	}
 	c.mu.Unlock()
@@ -124,7 +122,7 @@ func (c *ttlCache[V]) getLocked(key string) (V, bool) {
 	if !ok {
 		entry, aged = c.previous[key]
 	}
-	if (!ok && !aged) || c.now().After(entry.expiresAt) {
+	if (!ok && !aged) || time.Now().After(entry.expiresAt) {
 		var zero V
 		return zero, false
 	}

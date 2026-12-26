@@ -27,7 +27,7 @@ type Client struct {
 func NewClient(api *APIClient, cfg Config) *Client {
 	c := &Client{
 		api:             api,
-		externalToEvent: newTTLCache[string](externalIDMapMaxSize, externalIDMapTTL, api.now),
+		externalToEvent: newTTLCache[string](externalIDMapMaxSize, externalIDMapTTL),
 	}
 	c.SetConfig(cfg)
 	return c
@@ -100,23 +100,6 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 		}
 		return c.getSeriesMetadata(ctx, id)
 	}
-	if itemType == "episode" {
-		if !cfg.EnableSeries || id == "" {
-			return nil, nil
-		}
-		ev, err := c.api.LookupEvent(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if ev == nil {
-			return nil, nil
-		}
-		res := eventToMetadataResult(*ev, cfg)
-		if res != nil {
-			res.ItemType = "episode"
-		}
-		return res, nil
-	}
 	if itemType != "movie" {
 		return nil, nil
 	}
@@ -160,8 +143,8 @@ func (c *Client) GetMetadata(ctx context.Context, req MetadataRequest) (*Result,
 	return eventToMetadataResult(matched, cfg), nil
 }
 
-// GetImages returns available artwork for an identified event (movie/episode)
-// or league (series). When Silo's image picker calls GetImages with only
+// GetImages returns available artwork for an identified event (movie) or
+// league (series). When Silo's image picker calls GetImages with only
 // external lookup IDs (tmdb/imdb), it uses the in-memory mapping recorded
 // during GetMetadata without issuing speculative search requests.
 func (c *Client) GetImages(ctx context.Context, req ImageRequest) ([]Image, error) {
@@ -189,10 +172,7 @@ func (c *Client) GetImages(ctx context.Context, req ImageRequest) ([]Image, erro
 		return leagueToImages(*league), nil
 	}
 
-	if itemType == "episode" && !cfg.EnableSeries {
-		return nil, nil
-	}
-	if itemType != "movie" && itemType != "episode" {
+	if itemType != "movie" {
 		return nil, nil
 	}
 	ev, err := c.api.LookupEvent(ctx, id)
@@ -233,13 +213,25 @@ func (c *Client) GetEpisodes(ctx context.Context, req EpisodesRequest) ([]Episod
 		return nil, nil
 	}
 
+	entries, err := c.api.LeagueSeasons(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	// The free key lists only the five oldest seasons. For any other season,
+	// follow the format of those listed: "2024" or "2024-2025".
 	seasonLabel := strconv.Itoa(req.SeasonNumber)
-	if entries, err := c.api.LeagueSeasons(ctx, id); err == nil {
-		for _, entry := range entries {
-			if num, ok := parseSeasonNumber(entry.StrSeason); ok && num == req.SeasonNumber {
-				seasonLabel = strings.TrimSpace(entry.StrSeason)
-				break
-			}
+	for _, entry := range entries {
+		num, ok := parseSeasonNumber(entry.StrSeason)
+		if !ok {
+			continue
+		}
+		if num == req.SeasonNumber {
+			seasonLabel = strings.TrimSpace(entry.StrSeason)
+			break
+		}
+		seasonLabel = strconv.Itoa(req.SeasonNumber)
+		if strings.Contains(entry.StrSeason, "-") {
+			seasonLabel += "-" + strconv.Itoa(req.SeasonNumber+1)
 		}
 	}
 
@@ -252,18 +244,7 @@ func (c *Client) GetEpisodes(ctx context.Context, req EpisodesRequest) ([]Episod
 
 func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchResult, error) {
 	if id := resolveProviderID("", req.ProviderIDs); id != "" {
-		league, err := c.api.LookupLeague(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		if league == nil {
-			return nil, nil
-		}
-		res, ok := leagueToSearchResult(*league)
-		if !ok {
-			return nil, nil
-		}
-		return []SearchResult{res}, nil
+		return c.leagueByID(ctx, id)
 	}
 
 	query := strings.TrimSpace(req.Query)
@@ -275,6 +256,12 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 		return nil, err
 	}
 	matches := rankLeagueMatches(query, leagues, maxSearchResults)
+	if len(matches) == 0 {
+		// The free key lists only ten football leagues, but looks up any by ID.
+		if id := knownLeagues[normalizeText(query).text]; id != "" {
+			return c.leagueByID(ctx, id)
+		}
+	}
 	out := make([]SearchResult, 0, len(matches))
 	for _, m := range matches {
 		if res, ok := leagueSummaryToSearchResult(m); ok {
@@ -282,6 +269,18 @@ func (c *Client) searchSeries(ctx context.Context, req SearchRequest) ([]SearchR
 		}
 	}
 	return out, nil
+}
+
+func (c *Client) leagueByID(ctx context.Context, id string) ([]SearchResult, error) {
+	league, err := c.api.LookupLeague(ctx, id)
+	if err != nil || league == nil {
+		return nil, err
+	}
+	res, ok := leagueToSearchResult(*league)
+	if !ok {
+		return nil, nil
+	}
+	return []SearchResult{res}, nil
 }
 
 func (c *Client) getSeriesMetadata(ctx context.Context, leagueID string) (*Result, error) {
