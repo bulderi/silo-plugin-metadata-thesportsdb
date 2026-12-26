@@ -3,6 +3,25 @@
 Notable changes to TheSportsDB Metadata for Silo. Versions follow `version` in
 `manifest.json`, and each release is tagged `v<version>`.
 
+## 1.0.5 — 2026-12-26
+
+- A file no longer links to an event with a different number. Before, `Glory 7`
+  could link to `GLORY 77`, and `WrestleMania 40 Night 2` to Night 1. Formula 1
+  practice sessions and other numbered events now also find their own entry
+  instead of being skipped as ambiguous. A title that was linked to the wrong
+  event keeps that event until you choose the right one in manual search.
+- Leagues with split seasons, such as the Premier League, now get their episodes
+  on the free key for every season, not only the five oldest.
+- UFC and Boxing can be found as a series on the free key.
+- When TheSportsDB does not answer, Silo is told so instead of getting a season
+  without episodes.
+- Requests that waited out a rate limit no longer all leave at once, and they use
+  an API key saved in the meantime.
+- Titles with a full date (`2024.10.12`), "Formula One 2024", ESPN+, the Turkish
+  dotless i, or quoted words such as 'Weigh In' are read correctly.
+- Values that Silo's database cannot store no longer stop a title from being
+  saved, and long error texts are shortened.
+
 ## 1.0.4 — 2026-12-23
 
 - A malformed or malicious API response can no longer use up the server's
